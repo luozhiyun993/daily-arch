@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the Daily Arch TLS certificate a few times a day
+
+[Timer]
+OnCalendar=*-*-* 03,11,19:17:00
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

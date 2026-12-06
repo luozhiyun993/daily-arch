@@ -1,0 +1,8 @@
+[Unit]
+Description=Renew the Daily Arch TLS certificate (Let's Encrypt, short-lived IP certificate)
+After=network-online.target
+
+[Service]
+Type=oneshot
+# 续期时临时监听 80 端口回答验证请求，结束就关掉。把 SERVER_IP 换成服务器的公网 IP。
+ExecStart=/usr/local/bin/dailyarch-lego --path /var/lib/dailyarch-lego --accept-tos --domains SERVER_IP --http --http.port :80 --disable-cn renew --dynamic --profile shortlived --renew-hook /usr/local/bin/dailyarch-cert-install

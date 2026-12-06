@@ -1,0 +1,201 @@
+# Daily Arch 服务端
+
+Go + PostgreSQL。功能：新建用户、设备关联、Agent 令牌、限流和配额、三种内容（一卒 / 日读 / 实战）的写入和读取、查词典、学习数据同步。接口定义见 [设计文档第 7 节](../docs/DESIGN.md)，推送的请求体格式见 [推送 Skill](../skills/daily-arch-push/SKILL.md)。
+
+## 跑起来
+
+需要 Docker。
+
+```bash
+cd server
+cp .env.example .env        # 改掉 DA_DB_PASSWORD 和 DA_REGISTRATION_CODE
+docker compose up -d --build
+curl http://127.0.0.1:8080/healthz
+```
+
+国内构建镜像慢的话，在 `.env` 里打开 `GOPROXY=https://goproxy.cn,direct`。
+
+要让同一 Wi-Fi 下的手机连上，把 `.env` 里的 `DA_BIND` 改成 `0.0.0.0`，手机上填这台电脑的局域网地址。这样走的是明文 HTTP，只适合在自己的局域网里用；放到公网之前要在前面加 HTTPS（设计文档里计划用 Caddy，还没配）。
+
+## 用 curl 走一遍
+
+```bash
+U=http://127.0.0.1:8080
+
+# 1. 第一台设备：新建用户。返回设备凭证和恢复码，都只显示这一次。
+curl -sS -X POST $U/v1/users -H 'Content-Type: application/json' \
+  -d '{"registration_code":"<.env 里的注册口令>","device":{"name":"iPhone","platform":"ios"}}'
+
+# 2. 设备凭证换会话令牌（24 小时有效）
+curl -sS -X POST $U/v1/sessions -H 'Content-Type: application/json' \
+  -d '{"device_credential":"dadev_..."}'
+
+# 3. 给自己的 Agent 建一个访问令牌，只显示这一次
+curl -sS -X POST $U/v1/tokens -H 'Authorization: Bearer dasess_...' \
+  -H 'Content-Type: application/json' -d '{"name":"my agent"}'
+
+# 4. 用访问令牌推一条一卒
+curl -sS -X POST $U/v1/push/brief -H 'Authorization: Bearer da_...' \
+  -H 'Content-Type: application/json' \
+  -d '{"external_id":"2026-12-07-brief","text":"A pawn moves one square at a time, and still crosses the board."}'
+
+# 5. 读回今天的内容
+curl -sS $U/v1/daily -H 'Authorization: Bearer dasess_...'
+```
+
+三种凭证看前缀就能分清：`dadev_` 是设备凭证（长期，存在设备钥匙串里），`dasess_` 是会话令牌（App 调接口用），`da_` 是访问令牌（Agent 推内容用）。库里只存它们的哈希。
+
+## 词典
+
+App 里点一个词出的释义来自 [ECDICT](https://github.com/skywind3000/ECDICT)（MIT 许可，约 77 万词条）。词典数据不在仓库里（66 MB），需要自己下载后导入一次：
+
+```bash
+curl -L -o ecdict.csv https://raw.githubusercontent.com/skywind3000/ECDICT/master/ecdict.csv
+docker compose exec -T server dailyarch import-dict - < ecdict.csv
+```
+
+导入大约 5 秒，重复执行是整体替换。没导入时 `/v1/dict/{word}` 返回 `503 dict_not_loaded`，App 里点词会提示查不到，其他功能不受影响。数据存在数据库的卷里，重建容器不会丢；删掉卷（`docker compose down -v`）之后要重新导入。
+
+查词时会自动还原词形：查 `running` 找不到独立词条时回到 `run`，返回里的 `lemma` 就是原形的词条。
+
+## 示例内容
+
+没接 Agent 时想先看到点东西，可以推一组示例：当天的 1 条一卒和 2 篇日读、前 6 天每天 1 条一卒、2 个实战项目（`samples/` 下的两个 JSON，合起来用到了全部 12 种内容块）。
+
+```bash
+DA_URL=http://127.0.0.1:8080 DA_TOKEN=da_... ./scripts/seed-sample.sh
+```
+
+用管理员令牌推就是广播，用自己的令牌推就是个人内容。重复执行是更新，不会重复。
+
+## 广播内容
+
+广播对所有用户可见，只有管理员令牌能写。管理员令牌用命令创建：
+
+```bash
+docker compose exec server dailyarch admin-token -name broadcast
+```
+
+用它推送时不用写 `scope`，默认就是广播；它不受每日配额限制。
+
+## 管理命令
+
+```bash
+docker compose exec server dailyarch admin-token -name NAME   # 创建管理员令牌
+docker compose exec server dailyarch revoke-token TOKEN_ID    # 吊销任意令牌
+docker compose exec server dailyarch disable-user USER_ID     # 禁用用户，加 -undo 恢复
+docker compose exec -T server dailyarch import-dict - < ecdict.csv   # 导入词典，见上面「词典」
+```
+
+被禁用的用户，设备凭证、会话、访问令牌、恢复码全部失效。要暂停所有人的推送，把 `.env` 里的 `DA_WRITES_ENABLED` 设成 `false` 再 `docker compose up -d`。
+
+## 配置
+
+全部通过环境变量，`docker-compose.yml` 从 `.env` 读取。
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `DA_DATABASE_URL` | 必填 | PostgreSQL 连接地址（Compose 里自动拼好） |
+| `DA_REGISTRATION_CODE` | 空 | 注册口令。为空时不允许新建用户 |
+| `DA_LISTEN` | `:8080` | 监听地址 |
+| `DA_TIMEZONE` | `Asia/Shanghai` | 内容属于哪一天、配额何时重置，都按它算 |
+| `DA_WRITES_ENABLED` | `true` | 全局写入开关 |
+| `DA_TRUST_PROXY` | `false` | 在反向代理后面时设为 `true` |
+| `DA_TLS_CERT`、`DA_TLS_KEY` | 空 | 证书和私钥文件的路径。两个都设了就直接提供 HTTPS，文件更新后自动重新加载 |
+| `DA_RATE_PER_MIN` | `30` | 每个访问令牌每分钟的请求数 |
+| `DA_IP_RATE_PER_MIN` | `300` | 每个地址每分钟的请求数 |
+| `DA_REGISTER_PER_HOUR` | `5` | 每个地址每小时的注册尝试次数 |
+| `DA_QUOTA_BRIEF` / `DA_QUOTA_ARTICLE` / `DA_QUOTA_SCENE` | `20` / `20` / `5` | 每用户每天新建的条数 |
+| `DA_MAX_TOKENS` | `5` | 每用户的访问令牌数 |
+| `DA_MAX_PERSONAL_ITEMS` | `2000` | 每用户的个人内容条数 |
+| `DA_MAX_SYNC_RECORDS` | `200000` | 每用户的学习数据条数（记忆本条目、复习记录、进度、足迹加起来）。超过后同步返回 `507 storage_full` |
+
+`DA_REGISTER_PER_HOUR` 可以在 `.env` 里设。其余的限流和配额变量没有写进 `docker-compose.yml`，要改的话在 `server` 的 `environment` 里加一行。
+
+本地开发跑界面测试时每次都会新建用户，5 次一小时不够用，可以在 `.env` 里把 `DA_REGISTER_PER_HOUR` 调大。放到公网之前记得去掉。
+
+## 部署到公网服务器（不用 Docker）
+
+适合已经跑着别的服务的机器：一个可执行文件加系统自带的 PostgreSQL，都由 systemd 管，不装 Docker，不占 80 / 443 以外别人在用的端口。`deploy/` 里是用到的文件，下面的 `SERVER_IP` 换成服务器的公网 IP。
+
+**HTTPS**：服务端自己提供 HTTPS（设了 `DA_TLS_CERT` 和 `DA_TLS_KEY` 就是 HTTPS），证书文件被换掉后一分钟内自动用新的，不用重启。没有域名时用 Let's Encrypt 的 IP 地址证书：免费、受系统信任，但有效期只有 6 天左右，所以要有定时任务续期。续期用 [lego](https://go-acme.github.io/lego/)，验证走 80 端口（服务器防火墙要对外放行 80，平时没有程序监听，只在续期的几秒钟里有）。有域名的话把 `--domains` 换成域名、去掉 `--profile shortlived` 即可。
+
+```bash
+# 在开发机上编译（服务器连不上 GitHub / Go 代理时尤其需要）
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dailyarch ./cmd/dailyarch
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go install github.com/go-acme/lego/v4/cmd/lego@latest   # 产物在 $(go env GOPATH)/bin/linux_amd64/lego
+# 传到服务器的 /usr/local/bin/dailyarch 和 /usr/local/bin/dailyarch-lego
+
+# 以下在服务器上（RHEL 系；PostgreSQL 16 测过）
+useradd --system --home-dir /var/lib/dailyarch --create-home --shell /sbin/nologin dailyarch
+dnf -y module enable postgresql:16 && dnf -y install postgresql-server
+postgresql-setup --initdb && systemctl enable --now postgresql      # 默认只监听本机
+sudo -u postgres createuser dailyarch
+sudo -u postgres createdb -O dailyarch -E UTF8 -T template0 dailyarch
+
+mkdir -p /etc/dailyarch/tls /var/lib/dailyarch-lego
+# 把 deploy/env.example 填好放到 /etc/dailyarch/env（640，root:dailyarch）
+# 把 deploy/ 里的三个 unit 放到 /etc/systemd/system/，dailyarch-cert-install 放到 /usr/local/bin/
+
+# 第一次签证书（之后由定时任务续期）
+dailyarch-lego --path /var/lib/dailyarch-lego --accept-tos --domains SERVER_IP --http --http.port :80 \
+  --disable-cn run --profile shortlived --run-hook /usr/local/bin/dailyarch-cert-install
+
+systemctl daemon-reload
+systemctl enable --now dailyarch dailyarch-cert.timer
+curl https://SERVER_IP:8444/healthz
+```
+
+防火墙只需要放行两个 TCP 端口：服务端口（例子里是 8444）和 80。数据库不对外。
+
+**搬数据**：`pg_dump --no-owner --no-privileges` 导出、在新机器上用 `dailyarch` 用户导入即可（从 17 导到 16 会报一行 `transaction_timeout` 不认识，可以忽略）。用户、设备凭证、词典都跟着走，所以 App 里不用重新关联，在「我的 → 服务器」里把地址改成新的就行。
+
+**更新**：重新编译，替换 `/usr/local/bin/dailyarch`，`systemctl restart dailyarch`。表结构的改动在启动时自动执行。
+
+**看状态**：`systemctl status dailyarch`、`journalctl -u dailyarch -f`、`journalctl -u dailyarch-cert`（续期记录）。
+
+## 学习数据同步
+
+记忆本条目、复习记录、学习进度、足迹都由 App 在本机保存，通过 `/v1/sync` 在同一个用户的设备之间同步。服务端不理解这些数据的内容，只按「用户 + 类型 + id」存一份 JSON，冲突时留下 `updated_at` 较新的那份（时间晚于服务器当前时间的按当前时间算）。删除是打一个标记，这样别的设备也能知道。
+
+每个用户的数据互相隔离；`DA_WRITES_ENABLED=false` 时同步的写入也会被拒绝（`503 writes_disabled`），只读的拉取不受影响。
+
+## 开发
+
+```bash
+# 起一个测试用的数据库
+docker run -d --name da-pg-test -e POSTGRES_PASSWORD=datest -e POSTGRES_DB=dailyarch \
+  -p 127.0.0.1:55432:5432 postgres:17-alpine
+
+export DA_TEST_DATABASE_URL='postgres://postgres:datest@127.0.0.1:55432/dailyarch?sslmode=disable'
+go test ./... -race
+
+# 本地直接运行
+DA_DATABASE_URL="$DA_TEST_DATABASE_URL" DA_REGISTRATION_CODE=dev go run ./cmd/dailyarch
+```
+
+没设 `DA_TEST_DATABASE_URL` 时，接口测试会被跳过，只跑不依赖数据库的单元测试。接口测试每个用例用自己的 schema，跑完删掉。
+
+数据库迁移是 `internal/store/migrations/` 下按文件名排序的 SQL 文件，服务启动时自动执行。改表结构就加一个新文件，不要改已有的。
+
+## 代码结构
+
+```
+cmd/dailyarch/        入口和管理命令
+internal/api/         HTTP 接口：路由、认证、校验、推送、读取、词典、同步
+internal/store/       数据访问和迁移
+internal/dict/        查词时的词形还原
+internal/config/      环境变量
+internal/ratelimit/   进程内限流
+internal/secret/      凭证生成与哈希
+internal/textutil/    文本清洗、分句、Markdown 分块
+samples/              示例的实战项目
+scripts/              推示例内容的脚本
+```
+
+## 还没做的
+
+- 超过 180 天的个人日读自动清理。记忆本现在只记下来源的 id 和标题，不依赖原文，所以清理不会弄坏记忆本，只是还没写。
+- HTTPS 反向代理（Caddy）。放到公网之前必须加。
+- 实战项目不支持 `publish_at`（定时发布），推上来立刻可见。
+- 限流的计数在进程内存里，重启后清零；只跑一个实例时够用。

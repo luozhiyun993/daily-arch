@@ -1,0 +1,276 @@
+import DailyArchKit
+import SwiftUI
+import UserNotifications
+#if os(iOS)
+import BackgroundTasks
+#endif
+
+@main
+struct DailyArchApp: App {
+    @State private var model = AppModel()
+
+    @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        Typeface.registerBundled()
+        UNUserNotificationCenter.current().delegate = NotificationPresenter.shared
+        #if DEBUG && os(macOS)
+        if DebugSnapshot.requested { DebugSnapshot.run(model: _model.wrappedValue) }
+        #endif
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environment(model)
+                .environment(model.speaker)
+                // 目前只有浅色一套配色（设计文档 3.9 节）。
+                .preferredColorScheme(.light)
+                .tint(Palette.ink)
+        }
+        #if os(macOS)
+        .defaultSize(width: 1180, height: 780)
+        #else
+        // App 不在前台时，系统会不定期叫醒它去看有没有新内容（什么时候叫由系统决定）。
+        .backgroundTask(.appRefresh(Notifier.refreshTaskID)) { await BackgroundRefresh.run() }
+        .onChange(of: scenePhase) {
+            if scenePhase == .background { BackgroundRefresh.schedule() }
+        }
+        #endif
+    }
+}
+
+#if os(iOS)
+enum BackgroundRefresh {
+    static func schedule() {
+        let request = BGAppRefreshTaskRequest(identifier: Notifier.refreshTaskID)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    static func run() async {
+        schedule()
+        guard let credentials = KeychainCredentialStore().load() else { return }
+        let client = APIClient(credentials: credentials)
+        _ = try? await Notifier.checkNewContent(client: client, userID: credentials.userID, notify: true)
+        // 顺便把今天的一卒交给小组件
+        let store = ContentStore(client: client, cache: .standard(userID: credentials.userID))
+        if let daily = try? await store.fetchDaily(day: DayString.make(Date())) {
+            WidgetBridge.update(daily)
+        }
+    }
+}
+#endif
+
+/// 整个 App 的登录状态：有没有关联到服务端，以及随之而来的内容入口。
+@MainActor
+@Observable
+final class AppModel {
+    private(set) var credentials: Credentials?
+    private(set) var store: ContentStore?
+    /// 用户自己的学习数据：记忆本、进度、足迹。
+    private(set) var learning: LearningModel?
+    /// 设备、令牌这些账号相关的接口直接用它调。
+    private(set) var client: APIClient?
+    let speaker = Speaker()
+    /// 新建用户后要给用户看一次的恢复码。看完置空。
+    var recoveryCodeToShow: String?
+    /// 开发用的自动注册失败时的原因。
+    private(set) var setupError: String?
+    /// 每发现一次新内容加一。内容列表看到它变了就刷新。
+    private(set) var arrivals = 0
+
+    @ObservationIgnored private var learningStore: LearningStore?
+    @ObservationIgnored private let credentialStore: CredentialStore
+
+    init() {
+        #if DEBUG && os(macOS)
+        // 没有开发者账号签名的 Mac 构建，每次重新编译后读钥匙串都会弹密码框，
+        // 所以开发构建把凭证存在 App 沙盒里的一个文件中。正式构建用钥匙串。
+        credentialStore = FileCredentialStore.applicationSupport()
+        #elseif os(macOS)
+        // Mac 的正式构建：优先钥匙串；钥匙串写不进去时（签名方式不同，情况不一样）退回沙盒里的文件，保证能登录。
+        credentialStore = FallbackCredentialStore(
+            primary: KeychainCredentialStore(), fallback: FileCredentialStore.applicationSupport())
+        #else
+        credentialStore = KeychainCredentialStore()
+        #endif
+
+        #if DEBUG
+        // 界面测试用：带 DA_RESET=1 启动时先清掉本机凭证，保证从引导页开始。
+        if ProcessInfo.processInfo.environment["DA_RESET"] == "1" {
+            credentialStore.clear()
+        }
+        #endif
+        if let saved = credentialStore.load() {
+            activate(saved)
+        }
+        #if DEBUG
+        if credentials == nil {
+            autoSetupIfRequested()
+        }
+        #endif
+    }
+
+    private func activate(_ credentials: Credentials) {
+        let client = APIClient(credentials: credentials)
+        self.client = client
+        self.credentials = credentials
+        self.store = ContentStore(client: client, cache: .standard(userID: credentials.userID))
+        let learningStore = LearningStore(fileURL: LearningStore.fileURL(userID: credentials.userID))
+        let learning = LearningModel(store: learningStore, remote: client) { [weak self] in
+            self?.signOut(revoke: false)
+        }
+        self.learningStore = learningStore
+        self.learning = learning
+        learning.onChange = { snapshot in
+            Task {
+                await Notifier.scheduleReviewReminders(items: snapshot.items)
+                #if DEBUG
+                // 开发用：DA_DUMP_PENDING=1 时把排好的提醒打印出来，方便核对
+                if ProcessInfo.processInfo.environment["DA_DUMP_PENDING"] == "1" {
+                    try? await Task.sleep(for: .seconds(1))
+                    for request in await UNUserNotificationCenter.current().pendingNotificationRequests() {
+                        print("PENDING", request.identifier, request.content.title)
+                    }
+                }
+                #endif
+            }
+        }
+        Task {
+            await learning.refresh()
+            await learning.syncNow()
+        }
+    }
+
+    /// 关联成功后调用：保存凭证并进入主界面。
+    func signIn(_ credentials: Credentials, recoveryCode: String? = nil) throws {
+        try credentialStore.save(credentials)
+        activate(credentials)
+        if let recoveryCode, !recoveryCode.isEmpty {
+            recoveryCodeToShow = recoveryCode
+        }
+    }
+
+    /// 换一个服务器地址，用在服务端连同数据一起搬了家的时候。
+    /// 先拿这台设备的凭证去新地址试一下，新服务器认得才保存；不认得就什么都不改。
+    func changeServer(to url: URL) async throws {
+        guard var next = credentials, next.serverURL != url else { return }
+        next.serverURL = url
+        _ = try await APIClient(credentials: next).devices()
+        try credentialStore.save(next)
+        speaker.stop()
+        activate(next)
+    }
+
+    /// 退出这台设备：清掉本机的凭证和缓存，并尽量在服务端把这台设备移除。
+    /// `revoke` 为 false 用于服务端已经不认这台设备的情况。
+    func signOut(revoke: Bool = true) {
+        let client = self.client
+        let store = self.store
+        let learningStore = self.learningStore
+        speaker.stop()
+        Notifier.reset(userID: credentials?.userID)
+        Task {
+            if revoke { try? await client?.removeThisDevice() }
+            await store?.clearCache()
+            await learningStore?.eraseLocal()
+        }
+        credentialStore.clear()
+        self.client = nil
+        self.store = nil
+        self.learning = nil
+        self.learningStore = nil
+        self.credentials = nil
+        self.recoveryCodeToShow = nil
+    }
+
+    /// 问服务端有没有新内容。App 不在前台时（Mac 上窗口在后面）发通知，在前台时只刷新列表。
+    func checkContent() async {
+        guard let client, let userID = credentials?.userID else { return }
+        var inFront = true
+        #if os(macOS)
+        inFront = NSApplication.shared.isActive
+        #endif
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["DA_NOTIFY_ALWAYS"] == "1" { inFront = false }
+        #endif
+        do {
+            if try await Notifier.checkNewContent(client: client, userID: userID, notify: !inFront) > 0 {
+                arrivals += 1
+            }
+        } catch APIError.signedOut {
+            signOut(revoke: false)
+        } catch {
+            // 没网之类的，下次再问
+        }
+    }
+
+    #if DEBUG
+    /// 开发和截图用：启动时带上 DA_AUTOSETUP_URL 和 DA_AUTOSETUP_CODE 就自动注册，跳过引导页。
+    private func autoSetupIfRequested() {
+        let env = ProcessInfo.processInfo.environment
+        guard let urlText = env["DA_AUTOSETUP_URL"], let url = URL(string: urlText) else { return }
+        let code = env["DA_AUTOSETUP_CODE"]
+        // DA_AUTOLINK_CODE：用关联码或恢复码关联到已有用户，而不是新建
+        let linkCode = env["DA_AUTOLINK_CODE"]
+        guard code != nil || linkCode != nil else { return }
+        Task {
+            do {
+                let credentials: Credentials
+                if let linkCode {
+                    credentials = try await Onboarding.link(
+                        server: url, code: linkCode, deviceName: DeviceInfo.name, platform: DeviceInfo.platform)
+                } else {
+                    credentials = try await Onboarding.register(
+                        server: url, registrationCode: code ?? "",
+                        deviceName: DeviceInfo.name, platform: DeviceInfo.platform).credentials
+                }
+                try signIn(credentials)
+            } catch {
+                setupError = (error as? APIError)?.message ?? error.localizedDescription
+            }
+        }
+    }
+    #endif
+}
+
+enum DeviceInfo {
+    static var platform: String {
+        #if os(macOS)
+        "macos"
+        #else
+        "ios"
+        #endif
+    }
+
+    static var name: String {
+        #if os(macOS)
+        Host.current().localizedName ?? "Mac"
+        #else
+        UIDevice.current.model
+        #endif
+    }
+}
+
+/// 先用第一个存储，写不进去时退回第二个。
+struct FallbackCredentialStore: CredentialStore {
+    let primary: CredentialStore
+    let fallback: CredentialStore
+
+    func load() -> Credentials? { primary.load() ?? fallback.load() }
+
+    func save(_ credentials: Credentials) throws {
+        do {
+            try primary.save(credentials)
+            fallback.clear()
+        } catch {
+            try fallback.save(credentials)
+        }
+    }
+
+    func clear() {
+        primary.clear()
+        fallback.clear()
+    }
+}

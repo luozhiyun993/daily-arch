@@ -1,0 +1,8 @@
+.DS_Store
+.env
+/server/dailyarch
+/server/bin/
+xcuserdata/
+DerivedData/
+.build/
+.swiftpm/

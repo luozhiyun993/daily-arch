@@ -1,0 +1,368 @@
+// Package api 是 HTTP 接口层，对应设计文档第 7 节。
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"math"
+	"net"
+	"net/http"
+	"reflect"
+	"regexp"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"time"
+
+	"dailyarch/internal/config"
+	"dailyarch/internal/ratelimit"
+	"dailyarch/internal/secret"
+	"dailyarch/internal/store"
+)
+
+// Server 持有接口层需要的全部依赖。
+type Server struct {
+	cfg config.Config
+	st  *store.Store
+	log *slog.Logger
+	now func() time.Time
+
+	ipRL       *ratelimit.Limiter // 每个 IP 的总请求数
+	tokenRL    *ratelimit.Limiter // 每个访问令牌的请求数
+	registerRL *ratelimit.Limiter // 每个 IP 的注册尝试
+	sessionRL  *ratelimit.Limiter // 每个 IP 换会话令牌的次数
+	linkFailRL *ratelimit.Limiter // 每个 IP 输错关联码 / 恢复码的次数
+}
+
+// New 创建接口层。
+func New(cfg config.Config, st *store.Store, log *slog.Logger) *Server {
+	l := cfg.Limits
+	return &Server{
+		cfg: cfg, st: st, log: log, now: time.Now,
+		ipRL:       ratelimit.New(l.IPRatePerMinute, time.Minute),
+		tokenRL:    ratelimit.New(l.RatePerMinute, time.Minute),
+		registerRL: ratelimit.New(l.RegisterPerHour, time.Hour),
+		sessionRL:  ratelimit.New(l.SessionsPerMinute, time.Minute),
+		linkFailRL: ratelimit.New(l.LinkFailures, 10*time.Minute),
+	}
+}
+
+// Handler 返回带全部路由的 http.Handler。
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.health)
+
+	// 还没有身份时调用的接口
+	mux.HandleFunc("POST /v1/users", s.createUser)
+	mux.HandleFunc("POST /v1/devices/link", s.linkDevice)
+	mux.HandleFunc("POST /v1/sessions", s.createSession)
+
+	// 客户端接口：会话令牌
+	mux.Handle("POST /v1/link-codes", s.client(s.createLinkCode))
+	mux.Handle("GET /v1/devices", s.client(s.listDevices))
+	mux.Handle("DELETE /v1/devices/{id}", s.client(s.deleteDevice))
+	mux.Handle("POST /v1/recovery-code", s.client(s.resetRecoveryCode))
+	mux.Handle("GET /v1/tokens", s.client(s.listTokens))
+	mux.Handle("POST /v1/tokens", s.client(s.createToken))
+	mux.Handle("DELETE /v1/tokens/{id}", s.client(s.deleteToken))
+	mux.Handle("GET /v1/daily", s.client(s.daily))
+	mux.Handle("GET /v1/contents/{id}", s.client(s.content))
+	mux.Handle("GET /v1/changes", s.client(s.changes))
+	mux.Handle("GET /v1/push/logs", s.client(s.pushLogs))
+	mux.Handle("GET /v1/dict/{word}", s.client(s.dictLookup))
+	mux.Handle("GET /v1/sync", s.client(s.sync))
+	mux.Handle("POST /v1/sync", s.client(s.sync))
+	mux.Handle("GET /v1/tracks", s.client(s.tracks))
+	mux.Handle("GET /v1/scenes/{id}", s.client(s.scene))
+
+	// 写入接口：访问令牌
+	mux.Handle("POST /v1/push/brief", s.agent(func(w http.ResponseWriter, r *http.Request, t store.APIToken) {
+		s.push(w, r, t, "brief")
+	}))
+	mux.Handle("POST /v1/push/article", s.agent(func(w http.ResponseWriter, r *http.Request, t store.APIToken) {
+		s.push(w, r, t, "article")
+	}))
+	mux.Handle("POST /v1/push/scene", s.agent(func(w http.ResponseWriter, r *http.Request, t store.APIToken) {
+		s.pushScene(w, r, t, false)
+	}))
+	mux.Handle("POST /v1/push/validate", s.agent(s.validate))
+	mux.Handle("DELETE /v1/push/{id}", s.agent(s.deletePush))
+
+	// 两种身份都能查配额：Agent 推之前自查，App 的「Agent 接入」页展示
+	mux.HandleFunc("GET /v1/push/quota", s.quota)
+
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
+	})
+	return s.wrap(mux)
+}
+
+// ---- 中间件 ----
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+	wrote  bool
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if !w.wrote {
+		w.status, w.wrote = code, true
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	w.wrote = true
+	return w.ResponseWriter.Write(b)
+}
+
+// wrap 是最外层：兜住 panic、按 IP 限流、记请求日志。日志里只有路径，没有任何凭证。
+func (s *Server) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.log.Error("panic", "error", rec, "stack", string(debug.Stack()))
+				if !sw.wrote {
+					writeError(sw, http.StatusInternalServerError, "internal", "internal error")
+				}
+			}
+			if r.URL.Path != "/healthz" {
+				s.log.Info("request", "method", r.Method, "path", r.URL.Path,
+					"status", sw.status, "ms", time.Since(start).Milliseconds())
+			}
+		}()
+		if r.URL.Path != "/healthz" {
+			if ok, retry := s.ipRL.Allow(s.clientIP(r)); !ok {
+				tooMany(sw, retry, "rate_limited", "too many requests from this address")
+				return
+			}
+		}
+		next.ServeHTTP(sw, r)
+	})
+}
+
+type clientAuth struct {
+	UserID   string
+	DeviceID string
+}
+
+type clientHandler func(w http.ResponseWriter, r *http.Request, c clientAuth)
+
+// client 要求请求带有效的会话令牌。
+func (s *Server) client(h clientHandler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := bearer(r)
+		if !strings.HasPrefix(tok, secret.SessionPrefix) {
+			writeError(w, http.StatusUnauthorized, "invalid_session", "a session token is required")
+			return
+		}
+		userID, deviceID, err := s.st.SessionAuth(r.Context(), secret.Hash(tok))
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusUnauthorized, "invalid_session", "session expired or device removed")
+			return
+		}
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if err := s.st.TouchDevice(r.Context(), deviceID); err != nil {
+			s.log.Warn("touch device", "error", err)
+		}
+		h(w, r, clientAuth{UserID: userID, DeviceID: deviceID})
+	})
+}
+
+type agentHandler func(w http.ResponseWriter, r *http.Request, t store.APIToken)
+
+// agent 要求请求带有效的访问令牌，并按令牌限流。
+func (s *Server) agent(h agentHandler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := bearer(r)
+		if !strings.HasPrefix(tok, secret.APITokenPrefix) {
+			writeError(w, http.StatusUnauthorized, "invalid_token", "an access token (da_...) is required")
+			return
+		}
+		t, err := s.st.TokenAuth(r.Context(), secret.Hash(tok))
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusUnauthorized, "invalid_token", "token is invalid or revoked")
+			return
+		}
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if ok, retry := s.tokenRL.Allow(t.ID); !ok {
+			tooMany(w, retry, "rate_limited", "too many requests for this token")
+			return
+		}
+		h(w, r, t)
+	})
+}
+
+// ---- 请求与响应的小工具 ----
+
+// Issue 指出请求体里的一处问题：路径和原因。
+type Issue struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+type errorBody struct {
+	Code    string  `json:"code"`
+	Message string  `json:"message,omitempty"`
+	Issues  []Issue `json:"issues,omitempty"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v) //nolint:errcheck
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string, issues ...Issue) {
+	writeJSON(w, status, map[string]errorBody{"error": {Code: code, Message: message, Issues: issues}})
+}
+
+func tooMany(w http.ResponseWriter, retry time.Duration, code, message string) {
+	secs := int(math.Ceil(retry.Seconds()))
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	writeError(w, http.StatusTooManyRequests, code, message)
+}
+
+// fail 处理意料之外的错误：细节进日志，不回给调用方。
+func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
+	s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+	writeError(w, http.StatusInternalServerError, "internal", "internal error")
+}
+
+func bearer(r *http.Request) string {
+	h := r.Header.Get("Authorization")
+	if len(h) > 7 && strings.EqualFold(h[:7], "Bearer ") {
+		return strings.TrimSpace(h[7:])
+	}
+	return ""
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	if s.cfg.TrustProxy {
+		// 取最右边一段：那是我们自己的反向代理写进去的，客户端伪造不了。
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			return strings.TrimSpace(parts[len(parts)-1])
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// readBody 读出请求体，超过上限时回 413。
+func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	return s.readBodyLimit(w, r, s.cfg.Limits.MaxBodyBytes)
+}
+
+func (s *Server) readBodyLimit(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large",
+				"request body exceeds "+strconv.FormatInt(limit>>10, 10)+" KB")
+			return nil, false
+		}
+		writeError(w, http.StatusBadRequest, "invalid_request", "could not read request body")
+		return nil, false
+	}
+	return raw, true
+}
+
+// decodeStrict 严格解析 JSON：不认识的字段、类型不对、多余的内容都算错。
+func decodeStrict(raw []byte, v any) []Issue {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		switch {
+		case errors.As(err, &typeErr):
+			return []Issue{{Path: typeErr.Field, Reason: "wrong_type: expected " + jsonTypeName(typeErr.Type)}}
+		case strings.HasPrefix(err.Error(), "json: unknown field "):
+			name := strings.Trim(strings.TrimPrefix(err.Error(), "json: unknown field "), `"`)
+			return []Issue{{Path: name, Reason: "unknown_field"}}
+		default:
+			return []Issue{{Path: "", Reason: "invalid_json: " + err.Error()}}
+		}
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return []Issue{{Path: "", Reason: "invalid_json: unexpected content after the JSON value"}}
+	}
+	return nil
+}
+
+func jsonTypeName(t reflect.Type) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.String:
+		return "string"
+	case reflect.Bool:
+		return "boolean"
+	case reflect.Slice, reflect.Array:
+		return "array"
+	case reflect.Struct, reflect.Map:
+		return "object"
+	default:
+		return "number"
+	}
+}
+
+// readJSON 用于客户端接口：读请求体并严格解析，出错直接回 400。
+func (s *Server) readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	raw, ok := s.readBody(w, r)
+	if !ok {
+		return false
+	}
+	if issues := decodeStrict(raw, v); issues != nil {
+		writeError(w, http.StatusBadRequest, "validation_failed", "request body is invalid", issues...)
+		return false
+	}
+	return true
+}
+
+var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// pathID 取路径里的 ID。格式不对的直接当成不存在，不拿去查库。
+func pathID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id := r.PathValue("id")
+	if !uuidRe.MatchString(id) {
+		writeError(w, http.StatusNotFound, "not_found", "not found")
+		return "", false
+	}
+	return id, true
+}
+
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	if err := s.st.Pool.Ping(r.Context()); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database is not reachable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// today 返回配置时区里的今天和今天的起点。
+func (s *Server) today() (day string, start time.Time) {
+	now := s.now().In(s.cfg.Location)
+	start = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, s.cfg.Location)
+	return start.Format(time.DateOnly), start
+}

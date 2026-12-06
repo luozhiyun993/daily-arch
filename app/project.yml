@@ -1,0 +1,117 @@
+# Xcode 工程由 XcodeGen 从这个文件生成：cd app && xcodegen
+# 改了这个文件或增删了源文件之后重新生成一次。
+name: DailyArch
+options:
+  bundleIdPrefix: dev.dailyarch
+  deploymentTarget:
+    iOS: "18.0"
+    macOS: "15.0"
+  createIntermediateGroups: true
+packages:
+  DailyArchKit:
+    path: DailyArchKit
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  DailyArch:
+    type: application
+    supportedDestinations: [iOS, macOS]
+    sources:
+      - path: DailyArch
+        excludes:
+          - "**/*.md"
+    dependencies:
+      - package: DailyArchKit
+      # 桌面小组件只有 iOS 版：它和 App 之间靠共用的钥匙串分组传数据（见 WidgetShare.swift），Mac 上没有做。
+      - target: DailyArchWidget
+        platformFilter: iOS
+    info:
+      path: Config/Info.plist
+      properties:
+        CFBundleDisplayName: 日拱
+        LSApplicationCategoryType: public.app-category.education
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        # 本地服务端是明文 HTTP。这一项只放开局域网和本机地址，公网地址仍然必须 HTTPS。
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: 用来连接你在局域网里运行的日拱服务器。
+        # App 不在前台时让系统不定期叫醒它，看有没有新内容
+        UIBackgroundModes:
+          - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+          - dev.dailyarch.app.refresh
+        # 开发团队的前缀，和小组件共用钥匙串分组时要用
+        DAKeychainPrefix: $(AppIdentifierPrefix)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.dailyarch.app
+        PRODUCT_NAME: DailyArch
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_PREVIEWS: YES
+        # Mac 上不需要开发者账号也能跑：本地签名 + 沙盒 + 允许联网
+        "CODE_SIGN_IDENTITY[sdk=macosx*]": "-"
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": Config/DailyArch.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphone*]": Config/DailyArch-iOS.entitlements
+  # 桌面小组件：今天的一卒。
+  DailyArchWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: DailyArchWidget
+      # 和 App 共用配色、字体和笑脸
+      - path: DailyArch/Theme.swift
+      - path: DailyArch/Views/Face.swift
+      - path: DailyArch/WidgetShare.swift
+      - path: DailyArch/Fonts
+        excludes:
+          - "**/*.md"
+          - "**/*.txt"
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    info:
+      path: Config/Widget-Info.plist
+      properties:
+        CFBundleDisplayName: 日拱
+        DAKeychainPrefix: $(AppIdentifierPrefix)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.dailyarch.app.widget
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Config/DailyArchWidget.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+  # 界面自动化测试：对着本地服务端把引导页到阅读页点一遍。只在 iOS 模拟器上跑。
+  DailyArchUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - DailyArchUITests
+    dependencies:
+      - target: DailyArch
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: dev.dailyarch.app.uitests
+        TEST_TARGET_NAME: DailyArch
+schemes:
+  DailyArch:
+    build:
+      targets:
+        DailyArch: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - DailyArchUITests

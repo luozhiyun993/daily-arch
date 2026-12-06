@@ -1,0 +1,10 @@
+#!/bin/sh
+# 把 lego 签下来的证书放到服务端读取的位置。服务端发现文件变了会自己重新加载，不用重启。
+# 把 SERVER_IP 换成服务器的公网 IP。
+set -e
+src=/var/lib/dailyarch-lego/certificates
+dst=/etc/dailyarch/tls
+install -m 0640 -o root -g dailyarch "$src/SERVER_IP.crt" "$dst/cert.pem.new"
+install -m 0640 -o root -g dailyarch "$src/SERVER_IP.key" "$dst/key.pem.new"
+mv -f "$dst/key.pem.new" "$dst/key.pem"
+mv -f "$dst/cert.pem.new" "$dst/cert.pem"

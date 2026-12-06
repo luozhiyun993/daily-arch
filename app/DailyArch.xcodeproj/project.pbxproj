@@ -1,0 +1,740 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0137046F1BF55619EF6A49D3 /* ReviewViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDD671FCA43C44FABD0828DA /* ReviewViews.swift */; };
+		110943F2398C97D86E9C59CD /* WidgetShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = B15FF4BEA5DD39E0B92E670F /* WidgetShare.swift */; };
+		11519AA66B41204E153ED9CC /* DailyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C64BC5F0E26C8474646CB2E2 /* DailyView.swift */; };
+		1C38E4F90AD72258BDFB5837 /* JetBrainsMono-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = D01E22E03643D5872162781F /* JetBrainsMono-OFL.txt */; };
+		1DDDF6738D2D45469E71F4C3 /* BriefWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D4912D7771B49A393CD5FF9 /* BriefWidget.swift */; };
+		22F5E5220E063078556EB2E2 /* DailyArchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A43A9E4F6DF98472AAA18CC5 /* DailyArchApp.swift */; };
+		24FA8F82949FBE6A53EE2579 /* ReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8DF8CF5DD6E6417716A26F6 /* ReaderView.swift */; };
+		36213B86E3DE6D5588FC56C2 /* Notifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED76A8E16BE9240369FE2796 /* Notifier.swift */; };
+		410F83CF7D3350AA71466AC4 /* DailyArchWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 4A32F925CDED84DFCFF16E1B /* DailyArchWidget.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		4BE7154C7F00D9499F0610AF /* Face.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36FECFDB33624FD659552F4A /* Face.swift */; };
+		4D4C7EBDD7896243746D8427 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3316586028D874449CA64916 /* RootView.swift */; };
+		4D76366813444B20618234C6 /* Newsreader-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = 2D4898FDE80DD9E7485C27F3 /* Newsreader-OFL.txt */; };
+		6FC7E8C1DC0D49F6736D9984 /* SceneViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5178A7CE9457BFB254695DD /* SceneViews.swift */; };
+		707B49FC6F13903FD9E40E20 /* OnboardingFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B314DC255150BAAE839857EC /* OnboardingFlowTests.swift */; };
+		723A0BD57C62AF9D0448A3D8 /* Newsreader.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 4611C315FED9B35FAD62D577 /* Newsreader.ttf */; };
+		72F790DF0246AFB9E74AF202 /* BlockViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20AC7121D1745875368384DE /* BlockViews.swift */; };
+		75486C791D1C64518F02CE17 /* Newsreader.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 4611C315FED9B35FAD62D577 /* Newsreader.ttf */; };
+		7AEE92DDBDB4894A3D8820AB /* EnglishText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23C56D18C42241E74EF871EB /* EnglishText.swift */; };
+		848F346E67602654AE29C918 /* Services.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19D35DDB82E6FD599CF8E5E8 /* Services.swift */; };
+		8662F2D7F85CC393A3E04678 /* DebugSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 513531B7E4F198D9C1EC9051 /* DebugSnapshot.swift */; };
+		86B993A51C2A0810DE64AD74 /* DailyArchKit in Frameworks */ = {isa = PBXBuildFile; productRef = 20684609FBF989EC371D5A53 /* DailyArchKit */; };
+		884F0102A6F1F0B4FD0CD48B /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4712E3AC64A3B5DA6661DF24 /* Theme.swift */; };
+		895D7163204B43B832A20499 /* MeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E627755C812856B550CFAEE /* MeViews.swift */; };
+		8EF20BD15DB7EF148B3AAB9B /* WidgetShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = B15FF4BEA5DD39E0B92E670F /* WidgetShare.swift */; };
+		A4B14F09B32A2AAFB8156A0D /* JetBrainsMonoNL-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 107044B18EA2CCD3D1A460BC /* JetBrainsMonoNL-Medium.ttf */; };
+		A7FFC29B05190DCF2EB2525C /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4712E3AC64A3B5DA6661DF24 /* Theme.swift */; };
+		B9E44623AB8B3A001E1D3EBF /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 80306B5EFA6BED264F54D535 /* Assets.xcassets */; };
+		BC3A420A302DF8D0AD2AEC7A /* JetBrainsMonoNL-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 13A2ED33FAB2C44072F9EB11 /* JetBrainsMonoNL-SemiBold.ttf */; };
+		BF5FCFD5241D8335A673296D /* JetBrainsMonoNL-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 599E43E94131E904AB9F6BA7 /* JetBrainsMonoNL-Regular.ttf */; };
+		C18F18D78AB42D3AEEE58B8C /* JetBrainsMonoNL-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 2CB5F7C41633F5B5F1A87957 /* JetBrainsMonoNL-Bold.ttf */; };
+		C9096F9ECA2D0113F383D1D7 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7A8C4E6339EED03DE09C2EF2 /* WidgetKit.framework */; };
+		C98288EFA4C306CE3B2C0CE7 /* JetBrainsMonoNL-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 107044B18EA2CCD3D1A460BC /* JetBrainsMonoNL-Medium.ttf */; };
+		CBDAEC0206B2B2A69E4C4995 /* JetBrainsMonoNL-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 599E43E94131E904AB9F6BA7 /* JetBrainsMonoNL-Regular.ttf */; };
+		CE80EF96E642E10539FD125A /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D06683B7CCF460F78B84B3D /* OnboardingView.swift */; };
+		D75E2D9C70CD463D9110A310 /* JetBrainsMonoNL-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 13A2ED33FAB2C44072F9EB11 /* JetBrainsMonoNL-SemiBold.ttf */; };
+		E59DD2F6493403997E0418D3 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 442A238A3F2F0D27C66FCBC9 /* SwiftUI.framework */; };
+		E82CB78ECF66A6CA80FF9860 /* Face.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36FECFDB33624FD659552F4A /* Face.swift */; };
+		F90885B4881DC1B56E53A2C2 /* JetBrainsMonoNL-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 2CB5F7C41633F5B5F1A87957 /* JetBrainsMonoNL-Bold.ttf */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		5F3749D1466350C4C4FF09C4 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 078538B20672EE872FCBB95A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 97F619F7F7493485702D7C78;
+			remoteInfo = DailyArchWidget;
+		};
+		DB168AAE39F8313E2B419410 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 078538B20672EE872FCBB95A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 567A1C6FB66ADF96033C90EE;
+			remoteInfo = DailyArch;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		9E4D8A467DE37C4627F4DE3B /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				410F83CF7D3350AA71466AC4 /* DailyArchWidget.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		0E627755C812856B550CFAEE /* MeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeViews.swift; sourceTree = "<group>"; };
+		107044B18EA2CCD3D1A460BC /* JetBrainsMonoNL-Medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "JetBrainsMonoNL-Medium.ttf"; sourceTree = "<group>"; };
+		13A2ED33FAB2C44072F9EB11 /* JetBrainsMonoNL-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "JetBrainsMonoNL-SemiBold.ttf"; sourceTree = "<group>"; };
+		19D35DDB82E6FD599CF8E5E8 /* Services.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services.swift; sourceTree = "<group>"; };
+		20AC7121D1745875368384DE /* BlockViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlockViews.swift; sourceTree = "<group>"; };
+		23C56D18C42241E74EF871EB /* EnglishText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnglishText.swift; sourceTree = "<group>"; };
+		2CB5F7C41633F5B5F1A87957 /* JetBrainsMonoNL-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "JetBrainsMonoNL-Bold.ttf"; sourceTree = "<group>"; };
+		2D4898FDE80DD9E7485C27F3 /* Newsreader-OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Newsreader-OFL.txt"; sourceTree = "<group>"; };
+		2D4912D7771B49A393CD5FF9 /* BriefWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BriefWidget.swift; sourceTree = "<group>"; };
+		3316586028D874449CA64916 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		36FECFDB33624FD659552F4A /* Face.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Face.swift; sourceTree = "<group>"; };
+		3D06683B7CCF460F78B84B3D /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
+		442A238A3F2F0D27C66FCBC9 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
+		4611C315FED9B35FAD62D577 /* Newsreader.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Newsreader.ttf; sourceTree = "<group>"; };
+		4712E3AC64A3B5DA6661DF24 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		4A32F925CDED84DFCFF16E1B /* DailyArchWidget.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = DailyArchWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		513531B7E4F198D9C1EC9051 /* DebugSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugSnapshot.swift; sourceTree = "<group>"; };
+		599E43E94131E904AB9F6BA7 /* JetBrainsMonoNL-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "JetBrainsMonoNL-Regular.ttf"; sourceTree = "<group>"; };
+		74051E3149FBD546399CFB63 /* DailyArchUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = DailyArchUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		7A8C4E6339EED03DE09C2EF2 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
+		80306B5EFA6BED264F54D535 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A43A9E4F6DF98472AAA18CC5 /* DailyArchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyArchApp.swift; sourceTree = "<group>"; };
+		B15FF4BEA5DD39E0B92E670F /* WidgetShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetShare.swift; sourceTree = "<group>"; };
+		B314DC255150BAAE839857EC /* OnboardingFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingFlowTests.swift; sourceTree = "<group>"; };
+		BDD671FCA43C44FABD0828DA /* ReviewViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewViews.swift; sourceTree = "<group>"; };
+		C20BC8DBA2979B4536C9F46C /* DailyArchKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = DailyArchKit; path = DailyArchKit; sourceTree = SOURCE_ROOT; };
+		C64BC5F0E26C8474646CB2E2 /* DailyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyView.swift; sourceTree = "<group>"; };
+		C8DF8CF5DD6E6417716A26F6 /* ReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderView.swift; sourceTree = "<group>"; };
+		CD629CCD910CFECEB47A84D6 /* DailyArch.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = DailyArch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		D01E22E03643D5872162781F /* JetBrainsMono-OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "JetBrainsMono-OFL.txt"; sourceTree = "<group>"; };
+		E5178A7CE9457BFB254695DD /* SceneViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneViews.swift; sourceTree = "<group>"; };
+		ED76A8E16BE9240369FE2796 /* Notifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Notifier.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		067C490FEA47702C33726EBA /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				86B993A51C2A0810DE64AD74 /* DailyArchKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		26D6BD7C097A4D6AB0B6DF0D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C9096F9ECA2D0113F383D1D7 /* WidgetKit.framework in Frameworks */,
+				E59DD2F6493403997E0418D3 /* SwiftUI.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		2FE88531C8387BE4F896025F /* DailyArchWidget */ = {
+			isa = PBXGroup;
+			children = (
+				2D4912D7771B49A393CD5FF9 /* BriefWidget.swift */,
+			);
+			path = DailyArchWidget;
+			sourceTree = "<group>";
+		};
+		5EFFAA14F4B7FF18925EEA35 /* DailyArchUITests */ = {
+			isa = PBXGroup;
+			children = (
+				B314DC255150BAAE839857EC /* OnboardingFlowTests.swift */,
+			);
+			path = DailyArchUITests;
+			sourceTree = "<group>";
+		};
+		72AE06FA5944CD6FBDFE8575 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				C20BC8DBA2979B4536C9F46C /* DailyArchKit */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		A4F339C38581B5556B5A3848 /* DailyArch */ = {
+			isa = PBXGroup;
+			children = (
+				80306B5EFA6BED264F54D535 /* Assets.xcassets */,
+				A43A9E4F6DF98472AAA18CC5 /* DailyArchApp.swift */,
+				513531B7E4F198D9C1EC9051 /* DebugSnapshot.swift */,
+				ED76A8E16BE9240369FE2796 /* Notifier.swift */,
+				19D35DDB82E6FD599CF8E5E8 /* Services.swift */,
+				4712E3AC64A3B5DA6661DF24 /* Theme.swift */,
+				B15FF4BEA5DD39E0B92E670F /* WidgetShare.swift */,
+				BDBB6CEE8AA2D0D315D78233 /* Fonts */,
+				D9D58B3CEBE4A2FB406155A9 /* Views */,
+			);
+			path = DailyArch;
+			sourceTree = "<group>";
+		};
+		BDBB6CEE8AA2D0D315D78233 /* Fonts */ = {
+			isa = PBXGroup;
+			children = (
+				D01E22E03643D5872162781F /* JetBrainsMono-OFL.txt */,
+				2CB5F7C41633F5B5F1A87957 /* JetBrainsMonoNL-Bold.ttf */,
+				107044B18EA2CCD3D1A460BC /* JetBrainsMonoNL-Medium.ttf */,
+				599E43E94131E904AB9F6BA7 /* JetBrainsMonoNL-Regular.ttf */,
+				13A2ED33FAB2C44072F9EB11 /* JetBrainsMonoNL-SemiBold.ttf */,
+				2D4898FDE80DD9E7485C27F3 /* Newsreader-OFL.txt */,
+				4611C315FED9B35FAD62D577 /* Newsreader.ttf */,
+			);
+			path = Fonts;
+			sourceTree = "<group>";
+		};
+		D416975D7EC31DEEB0EB93DA /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				442A238A3F2F0D27C66FCBC9 /* SwiftUI.framework */,
+				7A8C4E6339EED03DE09C2EF2 /* WidgetKit.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		D9D58B3CEBE4A2FB406155A9 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				20AC7121D1745875368384DE /* BlockViews.swift */,
+				C64BC5F0E26C8474646CB2E2 /* DailyView.swift */,
+				23C56D18C42241E74EF871EB /* EnglishText.swift */,
+				36FECFDB33624FD659552F4A /* Face.swift */,
+				0E627755C812856B550CFAEE /* MeViews.swift */,
+				3D06683B7CCF460F78B84B3D /* OnboardingView.swift */,
+				C8DF8CF5DD6E6417716A26F6 /* ReaderView.swift */,
+				BDD671FCA43C44FABD0828DA /* ReviewViews.swift */,
+				3316586028D874449CA64916 /* RootView.swift */,
+				E5178A7CE9457BFB254695DD /* SceneViews.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		E9E7FA67C6ED4F2ECA54508B = {
+			isa = PBXGroup;
+			children = (
+				A4F339C38581B5556B5A3848 /* DailyArch */,
+				5EFFAA14F4B7FF18925EEA35 /* DailyArchUITests */,
+				2FE88531C8387BE4F896025F /* DailyArchWidget */,
+				72AE06FA5944CD6FBDFE8575 /* Packages */,
+				D416975D7EC31DEEB0EB93DA /* Frameworks */,
+				EB6009D48FC25D3190ABB42C /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		EB6009D48FC25D3190ABB42C /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				CD629CCD910CFECEB47A84D6 /* DailyArch.app */,
+				74051E3149FBD546399CFB63 /* DailyArchUITests.xctest */,
+				4A32F925CDED84DFCFF16E1B /* DailyArchWidget.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		567A1C6FB66ADF96033C90EE /* DailyArch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BD56F8E21A478FD6E892E2C2 /* Build configuration list for PBXNativeTarget "DailyArch" */;
+			buildPhases = (
+				5A59B2E3D8D57A6BC65ECFBD /* Sources */,
+				D99C7996B5BE1D67B8236FD9 /* Resources */,
+				067C490FEA47702C33726EBA /* Frameworks */,
+				9E4D8A467DE37C4627F4DE3B /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				CD090CAEEB075B09148D0EC9 /* PBXTargetDependency */,
+			);
+			name = DailyArch;
+			packageProductDependencies = (
+				20684609FBF989EC371D5A53 /* DailyArchKit */,
+			);
+			productName = DailyArch;
+			productReference = CD629CCD910CFECEB47A84D6 /* DailyArch.app */;
+			productType = "com.apple.product-type.application";
+		};
+		6DFBE9A868E5F5C79B65070A /* DailyArchUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E85928F9C2114C1DD71602C7 /* Build configuration list for PBXNativeTarget "DailyArchUITests" */;
+			buildPhases = (
+				3AE665E39E90D561F0CF9708 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				DE2B69B58F373F443FDC0AF1 /* PBXTargetDependency */,
+			);
+			name = DailyArchUITests;
+			packageProductDependencies = (
+			);
+			productName = DailyArchUITests;
+			productReference = 74051E3149FBD546399CFB63 /* DailyArchUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		97F619F7F7493485702D7C78 /* DailyArchWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FC2E7E0D2ABEAA875145C662 /* Build configuration list for PBXNativeTarget "DailyArchWidget" */;
+			buildPhases = (
+				0212C9024ED2529281014AB4 /* Sources */,
+				D47D6585686241A453C688C5 /* Resources */,
+				26D6BD7C097A4D6AB0B6DF0D /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = DailyArchWidget;
+			packageProductDependencies = (
+			);
+			productName = DailyArchWidget;
+			productReference = 4A32F925CDED84DFCFF16E1B /* DailyArchWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		078538B20672EE872FCBB95A /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					567A1C6FB66ADF96033C90EE = {
+						ProvisioningStyle = Automatic;
+					};
+					6DFBE9A868E5F5C79B65070A = {
+						TestTargetID = 567A1C6FB66ADF96033C90EE;
+					};
+					97F619F7F7493485702D7C78 = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = C810A7AA1684D9AFEDF3EB38 /* Build configuration list for PBXProject "DailyArch" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = E9E7FA67C6ED4F2ECA54508B;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				B157F82DA3944A22371803D3 /* XCLocalSwiftPackageReference "DailyArchKit" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = EB6009D48FC25D3190ABB42C /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				567A1C6FB66ADF96033C90EE /* DailyArch */,
+				97F619F7F7493485702D7C78 /* DailyArchWidget */,
+				6DFBE9A868E5F5C79B65070A /* DailyArchUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		D47D6585686241A453C688C5 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F90885B4881DC1B56E53A2C2 /* JetBrainsMonoNL-Bold.ttf in Resources */,
+				A4B14F09B32A2AAFB8156A0D /* JetBrainsMonoNL-Medium.ttf in Resources */,
+				BF5FCFD5241D8335A673296D /* JetBrainsMonoNL-Regular.ttf in Resources */,
+				D75E2D9C70CD463D9110A310 /* JetBrainsMonoNL-SemiBold.ttf in Resources */,
+				723A0BD57C62AF9D0448A3D8 /* Newsreader.ttf in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D99C7996B5BE1D67B8236FD9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B9E44623AB8B3A001E1D3EBF /* Assets.xcassets in Resources */,
+				1C38E4F90AD72258BDFB5837 /* JetBrainsMono-OFL.txt in Resources */,
+				C18F18D78AB42D3AEEE58B8C /* JetBrainsMonoNL-Bold.ttf in Resources */,
+				C98288EFA4C306CE3B2C0CE7 /* JetBrainsMonoNL-Medium.ttf in Resources */,
+				CBDAEC0206B2B2A69E4C4995 /* JetBrainsMonoNL-Regular.ttf in Resources */,
+				BC3A420A302DF8D0AD2AEC7A /* JetBrainsMonoNL-SemiBold.ttf in Resources */,
+				4D76366813444B20618234C6 /* Newsreader-OFL.txt in Resources */,
+				75486C791D1C64518F02CE17 /* Newsreader.ttf in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		0212C9024ED2529281014AB4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1DDDF6738D2D45469E71F4C3 /* BriefWidget.swift in Sources */,
+				E82CB78ECF66A6CA80FF9860 /* Face.swift in Sources */,
+				A7FFC29B05190DCF2EB2525C /* Theme.swift in Sources */,
+				110943F2398C97D86E9C59CD /* WidgetShare.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3AE665E39E90D561F0CF9708 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				707B49FC6F13903FD9E40E20 /* OnboardingFlowTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5A59B2E3D8D57A6BC65ECFBD /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				72F790DF0246AFB9E74AF202 /* BlockViews.swift in Sources */,
+				22F5E5220E063078556EB2E2 /* DailyArchApp.swift in Sources */,
+				11519AA66B41204E153ED9CC /* DailyView.swift in Sources */,
+				8662F2D7F85CC393A3E04678 /* DebugSnapshot.swift in Sources */,
+				7AEE92DDBDB4894A3D8820AB /* EnglishText.swift in Sources */,
+				4BE7154C7F00D9499F0610AF /* Face.swift in Sources */,
+				895D7163204B43B832A20499 /* MeViews.swift in Sources */,
+				36213B86E3DE6D5588FC56C2 /* Notifier.swift in Sources */,
+				CE80EF96E642E10539FD125A /* OnboardingView.swift in Sources */,
+				24FA8F82949FBE6A53EE2579 /* ReaderView.swift in Sources */,
+				0137046F1BF55619EF6A49D3 /* ReviewViews.swift in Sources */,
+				4D4C7EBDD7896243746D8427 /* RootView.swift in Sources */,
+				6FC7E8C1DC0D49F6736D9984 /* SceneViews.swift in Sources */,
+				848F346E67602654AE29C918 /* Services.swift in Sources */,
+				884F0102A6F1F0B4FD0CD48B /* Theme.swift in Sources */,
+				8EF20BD15DB7EF148B3AAB9B /* WidgetShare.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		CD090CAEEB075B09148D0EC9 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			platformFilter = ios;
+			target = 97F619F7F7493485702D7C78 /* DailyArchWidget */;
+			targetProxy = 5F3749D1466350C4C4FF09C4 /* PBXContainerItemProxy */;
+		};
+		DE2B69B58F373F443FDC0AF1 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 567A1C6FB66ADF96033C90EE /* DailyArch */;
+			targetProxy = DB168AAE39F8313E2B419410 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		1AFBD8CE0DDFD6080B597397 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = "Config/DailyArch-iOS.entitlements";
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Config/DailyArch.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = Config/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.dailyarch.app;
+				PRODUCT_NAME = DailyArch;
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		1D8FA62C94E2FFCFBBCFF58C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.dailyarch.app.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = DailyArch;
+			};
+			name = Debug;
+		};
+		1FB9BCD76CF49252DF6360B1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		6DFAF775C68F5B369E7B5DC7 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/DailyArchWidget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = "Config/Widget-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.dailyarch.app.widget;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		8F1099140DA0A1686DE1F1B5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/DailyArchWidget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = "Config/Widget-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.dailyarch.app.widget;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		B9579F9DBAAA6BFDBCFD2F80 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		D21B2C2CE5F0A4204C27135C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.dailyarch.app.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = DailyArch;
+			};
+			name = Release;
+		};
+		F758B1F3DFE931A48BE08058 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = "Config/DailyArch-iOS.entitlements";
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Config/DailyArch.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = Config/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.dailyarch.app;
+				PRODUCT_NAME = DailyArch;
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		BD56F8E21A478FD6E892E2C2 /* Build configuration list for PBXNativeTarget "DailyArch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1AFBD8CE0DDFD6080B597397 /* Debug */,
+				F758B1F3DFE931A48BE08058 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C810A7AA1684D9AFEDF3EB38 /* Build configuration list for PBXProject "DailyArch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1FB9BCD76CF49252DF6360B1 /* Debug */,
+				B9579F9DBAAA6BFDBCFD2F80 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		E85928F9C2114C1DD71602C7 /* Build configuration list for PBXNativeTarget "DailyArchUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1D8FA62C94E2FFCFBBCFF58C /* Debug */,
+				D21B2C2CE5F0A4204C27135C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		FC2E7E0D2ABEAA875145C662 /* Build configuration list for PBXNativeTarget "DailyArchWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				8F1099140DA0A1686DE1F1B5 /* Debug */,
+				6DFAF775C68F5B369E7B5DC7 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		B157F82DA3944A22371803D3 /* XCLocalSwiftPackageReference "DailyArchKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = DailyArchKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		20684609FBF989EC371D5A53 /* DailyArchKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DailyArchKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 078538B20672EE872FCBB95A /* Project object */;
+}

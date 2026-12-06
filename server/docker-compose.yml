@@ -1,0 +1,41 @@
+# 用法：cp .env.example .env，改掉里面的两个值，然后 docker compose up -d --build
+name: dailyarch
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: dailyarch
+      POSTGRES_PASSWORD: ${DA_DB_PASSWORD:?set DA_DB_PASSWORD in .env}
+      POSTGRES_DB: dailyarch
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dailyarch -d dailyarch"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  server:
+    build:
+      context: .
+      args:
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DA_DATABASE_URL: postgres://dailyarch:${DA_DB_PASSWORD}@db:5432/dailyarch?sslmode=disable
+      DA_REGISTRATION_CODE: ${DA_REGISTRATION_CODE:?set DA_REGISTRATION_CODE in .env}
+      DA_TIMEZONE: ${DA_TIMEZONE:-Asia/Shanghai}
+      DA_WRITES_ENABLED: ${DA_WRITES_ENABLED:-true}
+      DA_TRUST_PROXY: ${DA_TRUST_PROXY:-false}
+      DA_REGISTER_PER_HOUR: ${DA_REGISTER_PER_HOUR:-5}
+    ports:
+      # 默认只在本机可访问。要让同一 Wi-Fi 下的手机连上，把 DA_BIND 设成 0.0.0.0。
+      - "${DA_BIND:-127.0.0.1}:${DA_PORT:-8080}:8080"
+
+volumes:
+  pgdata:

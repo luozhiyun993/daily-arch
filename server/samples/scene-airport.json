@@ -1,0 +1,128 @@
+{
+  "schema": 1,
+  "external_id": "travel-airport-boarding",
+  "track": { "key": "travel", "title": "旅行" },
+  "title": "Boarding at the Airport",
+  "title_zh": "机场登机",
+  "summary": "学完之后，你能独立完成值机、找登机口，并应对航班延误。",
+  "level": "A2",
+  "minutes": 15,
+  "sections": [
+    {
+      "key": "vocab",
+      "title": "核心词汇",
+      "icon": "book",
+      "minutes": 3,
+      "blocks": [
+        {
+          "type": "vocab",
+          "items": [
+            { "term": "boarding pass", "pos": "n.", "meaning": "登机牌", "collocation": "show your boarding pass", "example": { "en": "May I see your boarding pass, please?", "zh": "请出示您的登机牌。" } },
+            { "term": "gate", "pos": "n.", "meaning": "登机口", "collocation": "boarding gate", "example": { "en": "Which gate does the flight leave from?", "zh": "这个航班从哪个登机口出发？" } },
+            { "term": "carry-on", "pos": "n.", "meaning": "随身行李", "collocation": "carry-on bag", "example": { "en": "I only have one carry-on.", "zh": "我只有一件随身行李。" } },
+            { "term": "delay", "pos": "v. / n.", "meaning": "延误", "collocation": "be delayed by an hour", "example": { "en": "The flight has been delayed by an hour.", "zh": "航班延误了一个小时。" } }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "flow",
+      "title": "流程一览",
+      "icon": "map",
+      "minutes": 2,
+      "blocks": [
+        {
+          "type": "outline",
+          "ordered": true,
+          "items": [
+            { "title": "Check-in", "zh": "值机，托运行李，拿登机牌" },
+            { "title": "Security", "zh": "安检" },
+            { "title": "Gate", "zh": "找到登机口等候" },
+            { "title": "Boarding", "zh": "登机" }
+          ]
+        },
+        { "type": "note", "style": "tip", "text": "登机口可能临时更换，过了安检之后再看一次屏幕上的 **gate** 信息。" }
+      ]
+    },
+    {
+      "key": "check-in",
+      "title": "值机柜台",
+      "icon": "ticket",
+      "minutes": 4,
+      "blocks": [
+        {
+          "type": "dialogue",
+          "context": "值机柜台",
+          "roles": [
+            { "id": "agent", "name": "Agent" },
+            { "id": "you", "name": "You", "learner": true }
+          ],
+          "turns": [
+            { "role": "agent", "en": "Good morning. May I see your passport, please?", "zh": "早上好，请出示您的护照。" },
+            { "role": "you", "en": "Here you are.", "zh": "给您。", "hint": "把护照递给对方" },
+            { "role": "agent", "en": "Are you checking any bags today?", "zh": "今天有行李要托运吗？" },
+            { "role": "you", "en": "No, I only have one carry-on.", "zh": "没有，我只有一件随身行李。", "hint": "说你只有一件随身行李" },
+            { "role": "you", "en": "Could I have an aisle seat, please?", "zh": "可以给我一个靠过道的座位吗？", "hint": "要一个靠过道的座位" }
+          ]
+        },
+        {
+          "type": "phrases",
+          "title": "这个环节的万能句",
+          "items": [
+            { "tag": "提出请求", "en": "Could I have a window seat, please?", "zh": "可以给我一个靠窗的座位吗？" },
+            { "tag": "确认信息", "en": "What time does boarding start?", "zh": "几点开始登机？" }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "trouble",
+      "title": "突发情况",
+      "icon": "lightbulb",
+      "minutes": 3,
+      "blocks": [
+        {
+          "type": "qa",
+          "question": { "zh": "屏幕上显示航班延误了，你想知道情况，怎么问？", "en": "Your flight is delayed. What do you say?" },
+          "answers": [
+            {
+              "label": "礼貌询问",
+              "zh": "先问清楚延误多久。",
+              "say": [ { "en": "Excuse me, how long is the delay?", "zh": "打扰一下，要延误多久？" } ]
+            },
+            {
+              "label": "担心赶不上转机",
+              "zh": "说明你有转机，请对方帮忙。",
+              "say": [ { "en": "I have a connecting flight. Will I still make it?", "zh": "我有转机航班，还赶得上吗？" } ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "rehearsal",
+      "title": "完整演练",
+      "icon": "mic",
+      "minutes": 3,
+      "blocks": [
+        {
+          "type": "passage",
+          "practice": "recite",
+          "paragraphs": [
+            { "en": "I arrived at the airport two hours early. At the counter, I showed my passport and asked for an aisle seat.", "zh": "我提前两个小时到了机场。在柜台，我出示了护照，要了一个靠过道的座位。" },
+            { "en": "After security, I checked the screen and walked to my gate. The flight was delayed by an hour, so I asked how long I had to wait.", "zh": "过了安检，我看了看屏幕，走到登机口。航班延误了一个小时，于是我问了要等多久。" }
+          ]
+        },
+        {
+          "type": "checklist",
+          "title": "学完你应该能用英语做到",
+          "items": [
+            { "en": "Check in and ask for the seat you want.", "zh": "办理值机并要到想要的座位。" },
+            { "en": "Find out your gate and boarding time.", "zh": "问到登机口和登机时间。" },
+            { "en": "Ask about a delay.", "zh": "询问延误情况。" }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,186 @@
+{
+  "schema": 1,
+  "external_id": "sd-url-shortener",
+  "track": { "key": "system-design", "title": "系统设计" },
+  "title": "Design a URL Shortener",
+  "title_zh": "设计一个短链服务",
+  "summary": "学完之后，你能用英语讲清楚短链服务的需求、架构和关键取舍。",
+  "level": "B2",
+  "minutes": 20,
+  "sections": [
+    {
+      "key": "vocab",
+      "title": "核心词汇",
+      "subtitle": "先把这几个词说顺",
+      "icon": "book",
+      "minutes": 3,
+      "blocks": [
+        {
+          "type": "vocab",
+          "items": [
+            { "term": "redirect", "ipa": "/ˌriːdəˈrekt/", "pos": "v. / n.", "meaning": "重定向", "collocation": "redirect the user to the original URL", "example": { "en": "The service redirects the browser with a 302 response.", "zh": "服务用 302 响应让浏览器跳转。" } },
+            { "term": "collision", "ipa": "/kəˈlɪʒn/", "pos": "n.", "meaning": "冲突，碰撞", "collocation": "handle hash collisions", "example": { "en": "Two long URLs may produce the same key, which is a collision.", "zh": "两个长链接可能得到同一个键，这就是冲突。" } },
+            { "term": "throughput", "ipa": "/ˈθruːpʊt/", "pos": "n.", "meaning": "吞吐量", "collocation": "read throughput", "example": { "en": "Read throughput is much higher than write throughput.", "zh": "读的吞吐量远高于写。" } },
+            { "term": "idempotent", "ipa": "/aɪˈdempətənt/", "pos": "adj.", "meaning": "幂等的", "collocation": "an idempotent write", "example": { "en": "Creating the same link twice should be idempotent.", "zh": "同一个链接创建两次应该是幂等的。" } },
+            { "term": "expire", "ipa": "/ɪkˈspaɪər/", "pos": "v.", "meaning": "过期", "collocation": "links expire after a year", "example": { "en": "Should short links ever expire?", "zh": "短链接需要过期吗？" } }
+          ]
+        },
+        { "type": "note", "style": "key", "text": "面试里最常被追问的是 **key 怎么生成**。先记住两个词：`hash`（哈希）和 `counter`（计数器），后面每一节都会用到。" },
+        { "type": "code", "lang": "text", "caption": "一条短链长这样", "text": "https://sho.rt/aZ3kP9\n        |      |\n      domain   key (base 62)" }
+      ]
+    },
+    {
+      "key": "clarify",
+      "title": "Clarify Requirements",
+      "subtitle": "先问清楚规模和功能",
+      "icon": "question",
+      "minutes": 3,
+      "blocks": [
+        {
+          "type": "phrases",
+          "title": "常用提问",
+          "items": [
+            { "tag": "问规模", "en": "How many new links do we expect per day?", "zh": "预计每天新建多少条链接？" },
+            { "tag": "问读写比", "en": "What is the ratio of reads to writes?", "zh": "读写比例是多少？" },
+            { "tag": "问功能", "en": "Do users need custom aliases?", "zh": "用户需要自定义短链吗？" },
+            { "tag": "问寿命", "en": "Should links expire, or do they live forever?", "zh": "链接会过期，还是永久有效？" }
+          ]
+        },
+        {
+          "type": "outline",
+          "title": "假设需求",
+          "ordered": false,
+          "items": [
+            { "title": "100 million new links per month", "zh": "每月新增一亿条链接" },
+            { "title": "Read-heavy: 100 reads for every write", "zh": "读多写少：读写比 100 比 1" },
+            { "title": "Redirects in under 100 ms", "zh": "跳转在 100 毫秒内完成" },
+            { "title": "Links never expire by default", "zh": "链接默认不过期" }
+          ]
+        },
+        {
+          "type": "facts",
+          "items": [
+            { "value": "~40 / s", "label": "writes per second", "note": "100M ÷ 30 ÷ 86,400" },
+            { "value": "~4,000 / s", "label": "reads per second", "note": "40 × 100" },
+            { "value": "62^7 ≈ 3.5T", "label": "keys with 7 characters", "note": "够用几百年" }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "design",
+      "title": "High-Level Design",
+      "subtitle": "画出主要组件，讲清楚一次请求怎么走",
+      "icon": "blocks",
+      "minutes": 4,
+      "blocks": [
+        {
+          "type": "diagram",
+          "direction": "down",
+          "nodes": [
+            { "id": "client", "label": "Client", "sub": "Browser / App" },
+            { "id": "lb", "label": "Load Balancer" },
+            { "id": "api", "label": "API Servers", "sub": "stateless" },
+            { "id": "cache", "label": "Cache", "sub": "Redis" },
+            { "id": "db", "label": "Database", "sub": "key → long URL" }
+          ],
+          "edges": [
+            { "from": "client", "to": "lb" },
+            { "from": "lb", "to": "api" },
+            { "from": "api", "to": "cache", "label": "read first" },
+            { "from": "api", "to": "db", "label": "on miss" }
+          ]
+        },
+        {
+          "type": "passage",
+          "title": "架构讲解",
+          "practice": "read",
+          "paragraphs": [
+            { "label": "Write path", "en": "When a user submits a long URL, an API server generates a unique key, stores the mapping in the database, and returns the short link.", "zh": "用户提交长链接时，API 服务器生成一个唯一的键，把映射存进数据库，然后返回短链接。" },
+            { "label": "Read path", "en": "When someone opens a short link, the server looks up the key in the cache first. On a cache miss it reads the database, fills the cache, and redirects the browser.", "zh": "有人打开短链接时，服务器先在缓存里查这个键。缓存没命中就读数据库、回填缓存，再让浏览器跳转。" }
+          ]
+        },
+        {
+          "type": "phrases",
+          "title": "讲架构时的句型",
+          "items": [
+            { "tag": "引出组件", "en": "At a high level, the system has three main components.", "zh": "从整体上看，系统有三个主要组件。" },
+            { "tag": "讲流程", "en": "Let me walk you through the read path.", "zh": "我来讲一下读的流程。" },
+            { "tag": "讲理由", "en": "I put a cache in front of the database because the workload is read-heavy.", "zh": "我在数据库前面放了缓存，因为这个场景读多写少。" }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "deep-dive",
+      "title": "Deep Dive · Key Generation",
+      "subtitle": "两种做法，各有取舍",
+      "icon": "magnifier",
+      "minutes": 5,
+      "blocks": [
+        {
+          "type": "qa",
+          "question": { "zh": "怎么保证生成的 key 不重复？", "en": "How do we make sure that keys are unique?" },
+          "answers": [
+            {
+              "label": "Hash the long URL",
+              "zh": "对长链接做哈希，取前 7 位。不需要共享状态，但会有冲突，要检测并重试。",
+              "say": [
+                { "en": "We can hash the long URL and take the first seven characters.", "zh": "我们可以对长链接做哈希，取前七个字符。" },
+                { "en": "If the key already exists, we append a salt and hash again.", "zh": "如果这个键已经存在，就加盐再哈希一次。" }
+              ]
+            },
+            {
+              "label": "Use a global counter",
+              "zh": "用全局自增计数器，把数字转成 62 进制。永远不会冲突，但所有服务器要对计数器达成一致。",
+              "say": [
+                { "en": "Each server takes a range of numbers from a counter service.", "zh": "每台服务器从计数服务领取一段号码。" },
+                { "en": "We encode the number in base 62 to get a short key.", "zh": "把数字编码成 62 进制，得到短键。" }
+              ]
+            }
+          ],
+          "takeaway": { "en": "Hashing needs no shared state; a counter never collides.", "zh": "哈希不需要共享状态；计数器永不冲突。" }
+        },
+        {
+          "type": "compare",
+          "columns": ["Hash", "Counter"],
+          "rows": [
+            { "label": "冲突", "cells": ["可能，要重试", "不会"] },
+            { "label": "共享状态", "cells": ["不需要", "需要计数服务"] },
+            { "label": "可预测", "cells": ["不可预测", "能猜到下一个"] }
+          ],
+          "conclusion": { "en": "I would start with a counter and hand out ranges, because it keeps the write path simple.", "zh": "我会先用计数器并按段发号，因为这样写入路径最简单。" }
+        }
+      ]
+    },
+    {
+      "key": "mock",
+      "title": "Mock Interview",
+      "subtitle": "合起来说一遍",
+      "icon": "mic",
+      "minutes": 5,
+      "blocks": [
+        { "type": "note", "style": "info", "text": "面试题：**Design a URL shortener like bit.ly.** 用 2 分钟讲完需求、架构和一个取舍。" },
+        {
+          "type": "passage",
+          "title": "2 分钟回答模板",
+          "practice": "retell",
+          "paragraphs": [
+            { "label": "Opening", "en": "First, I'd like to clarify the scale. I'll assume a hundred million new links per month and a read-heavy workload.", "zh": "首先我想确认规模。我假设每月新增一亿条链接，并且读多写少。" },
+            { "label": "Design", "en": "At a high level, stateless API servers sit behind a load balancer, with a cache in front of the database.", "zh": "整体上，无状态的 API 服务器放在负载均衡后面，数据库前面有一层缓存。" },
+            { "label": "Trade-off", "en": "For key generation I would use a counter with ranges, because it never collides and keeps writes simple.", "zh": "生成键我会用按段发号的计数器，因为它不会冲突，写入也简单。" }
+          ]
+        },
+        {
+          "type": "checklist",
+          "title": "学完你应该能用英语讲清楚",
+          "items": [
+            { "en": "What questions do you ask before designing?", "zh": "设计之前要问哪些问题？" },
+            { "en": "How does a read request flow through the system?", "zh": "一次读请求怎么走？" },
+            { "en": "How do you keep keys unique, and what is the trade-off?", "zh": "怎么保证键不重复，取舍是什么？" }
+          ]
+        }
+      ]
+    }
+  ]
+}

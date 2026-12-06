@@ -1,0 +1,158 @@
+// Package config 从环境变量读取服务端配置。
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"time"
+	_ "time/tzdata" // 容器里没有系统时区数据时也能加载时区
+)
+
+// Limits 是设计文档第 8 节的防滥用数值，都可以用环境变量覆盖。
+type Limits struct {
+	IPRatePerMinute   int // 每个 IP 每分钟的总请求数
+	RatePerMinute     int // 每个令牌每分钟的请求数
+	RegisterPerHour   int // 每个 IP 每小时的注册尝试次数
+	SessionsPerMinute int // 每个 IP 每分钟换会话令牌的次数
+	LinkFailures      int // 每个 IP 10 分钟内允许输错关联码 / 恢复码的次数
+
+	QuotaBrief   int // 每用户每天新建的一卒
+	QuotaArticle int // 每用户每天新建的日读
+	QuotaScene   int // 每用户每天新建的实战项目
+
+	MaxTokensPerUser int
+	MaxPersonalItems int
+	MaxSyncRecords   int // 每用户的学习数据条数（记忆本、复习日志、进度、足迹）
+	SceneMaxBytes    int // 一个实战项目的 JSON 上限
+
+	MaxBodyBytes    int64
+	BriefMaxChars   int
+	ArticleMaxChars int
+
+	SessionTTL  time.Duration
+	LinkCodeTTL time.Duration
+}
+
+// DefaultLimits 返回设计文档里的初始值。
+func DefaultLimits() Limits {
+	return Limits{
+		IPRatePerMinute:   300,
+		RatePerMinute:     30,
+		RegisterPerHour:   5,
+		SessionsPerMinute: 30,
+		LinkFailures:      5,
+		QuotaBrief:        20,
+		QuotaArticle:      20,
+		QuotaScene:        5,
+		MaxTokensPerUser:  5,
+		MaxPersonalItems:  2000,
+		MaxSyncRecords:    200000,
+		SceneMaxBytes:     200 << 10,
+		MaxBodyBytes:      256 << 10,
+		BriefMaxChars:     500,
+		ArticleMaxChars:   20000,
+		SessionTTL:        24 * time.Hour,
+		LinkCodeTTL:       10 * time.Minute,
+	}
+}
+
+// Quota 返回某类内容的每日配额，未知类型返回 0（不限）。
+func (l Limits) Quota(kind string) int {
+	switch kind {
+	case "brief":
+		return l.QuotaBrief
+	case "article":
+		return l.QuotaArticle
+	case "scene":
+		return l.QuotaScene
+	}
+	return 0
+}
+
+// Config 是服务端的全部配置。
+type Config struct {
+	DatabaseURL      string
+	Listen           string
+	RegistrationCode string // 为空时不允许新建用户
+	TZ               string // 「哪一天」按这个时区算
+	Location         *time.Location
+	WritesEnabled    bool // 全局写入开关，关掉后所有推送接口返回 503
+	TrustProxy       bool // 在反向代理后面时，从 X-Forwarded-For 取客户端 IP
+	// 两个都设了就直接提供 HTTPS（证书文件由外部工具签发和续期），都不设是明文 HTTP。
+	TLSCertFile, TLSKeyFile string
+	Limits                  Limits
+}
+
+// Load 读取环境变量。
+func Load() (Config, error) {
+	c := Config{
+		DatabaseURL:      os.Getenv("DA_DATABASE_URL"),
+		Listen:           envStr("DA_LISTEN", ":8080"),
+		RegistrationCode: os.Getenv("DA_REGISTRATION_CODE"),
+		TZ:               envStr("DA_TIMEZONE", "Asia/Shanghai"),
+		TLSCertFile:      os.Getenv("DA_TLS_CERT"),
+		TLSKeyFile:       os.Getenv("DA_TLS_KEY"),
+		Limits:           DefaultLimits(),
+	}
+	if c.DatabaseURL == "" {
+		return c, errors.New("DA_DATABASE_URL is required")
+	}
+	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
+		return c, errors.New("DA_TLS_CERT and DA_TLS_KEY must be set together")
+	}
+	loc, err := time.LoadLocation(c.TZ)
+	if err != nil {
+		return c, fmt.Errorf("DA_TIMEZONE: %w", err)
+	}
+	c.Location = loc
+
+	var errs []error
+	c.WritesEnabled = envBool("DA_WRITES_ENABLED", true, &errs)
+	c.TrustProxy = envBool("DA_TRUST_PROXY", false, &errs)
+	l := &c.Limits
+	l.IPRatePerMinute = envInt("DA_IP_RATE_PER_MIN", l.IPRatePerMinute, &errs)
+	l.RatePerMinute = envInt("DA_RATE_PER_MIN", l.RatePerMinute, &errs)
+	l.RegisterPerHour = envInt("DA_REGISTER_PER_HOUR", l.RegisterPerHour, &errs)
+	l.MaxSyncRecords = envInt("DA_MAX_SYNC_RECORDS", l.MaxSyncRecords, &errs)
+	l.QuotaBrief = envInt("DA_QUOTA_BRIEF", l.QuotaBrief, &errs)
+	l.QuotaArticle = envInt("DA_QUOTA_ARTICLE", l.QuotaArticle, &errs)
+	l.QuotaScene = envInt("DA_QUOTA_SCENE", l.QuotaScene, &errs)
+	l.MaxTokensPerUser = envInt("DA_MAX_TOKENS", l.MaxTokensPerUser, &errs)
+	l.MaxPersonalItems = envInt("DA_MAX_PERSONAL_ITEMS", l.MaxPersonalItems, &errs)
+	return c, errors.Join(errs...)
+}
+
+func envStr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func envInt(key string, def int, errs *[]error) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("%s: %q is not a number", key, v))
+		return def
+	}
+	return n
+}
+
+func envBool(key string, def bool, errs *[]error) bool {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("%s: %q is not true/false", key, v))
+		return def
+	}
+	return b
+}
