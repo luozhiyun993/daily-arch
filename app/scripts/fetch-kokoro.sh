@@ -77,6 +77,8 @@ if [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$WANT_STAMP" ]; then
     while IFS= read -r framework; do args+=(-framework "$framework"); done \
         < <(find "$CACHE/ios" "$CACHE/mac" -name onnxruntime.framework -type d | sort)
     xcodebuild -create-xcframework "${args[@]}" -output "$VENDOR/onnxruntime.xcframework" >/dev/null
+    # 上游的 macOS 包里有几个指向自己的符号链接（Versions/A/A -> A 之类），带进 App 之后签名校验过不了
+    find "$VENDOR/onnxruntime.xcframework" -path '*/Versions/A/*' -type l -delete
     echo "$WANT_STAMP" > "$STAMP"
     rm -rf "$CACHE/ios" "$CACHE/mac"
 fi

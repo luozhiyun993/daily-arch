@@ -62,6 +62,14 @@ xcrun devicectl device install app --device <设备 ID> build-ios/Build/Products
 - 免费账号签的 iPhone App 7 天后过期，过期后重新执行 iPhone 那两条命令，数据不会丢。
 - Mac 的正式版把登录凭证存在钥匙串里；钥匙串写不进去时退回 App 沙盒里的文件。
 
+### 打一个可以发给别人的 Mac 包
+
+```bash
+cd app && scripts/package-mac.sh        # 得到 .build/package/DailyArch-<版本>.zip 和它的 sha256
+```
+
+版本号取 `project.yml` 里的 `MARKETING_VERSION`。包是临时签名的（不带开发者证书，证书名里有 Apple ID），也去掉了调试符号（里面有本机的源码路径）；脚本会检查这两点，不满足就不出包。没有公证，别人第一次打开前要运行 `xattr -dr com.apple.quarantine /Applications/DailyArch.app`。每次更新后第一次打开，系统可能会问一次钥匙串密码（临时签名的 App 每个版本在系统眼里都是不同的程序）。
+
 ## 换服务器
 
 服务端连同数据搬到新地址后，不用退出重新关联：「我的 → 服务器」里把地址改成新的。App 会先用这台设备的凭证去新地址试一下，新服务器认得才保存。公网地址必须是 https；本机、局域网和 Tailscale 地址可以用 http。
@@ -105,7 +113,7 @@ DailyArch/             App 的界面代码
 DailyArchWidget/       iOS 桌面小组件
 KokoroKit/             本机朗读（Swift 包）：英文转音素、跑 Kokoro 模型、算每个词的时间
 KokoroAssets/          模型、音色、发音词典，整个目录打进 App（不在 git 里，fetch-kokoro.sh 下载）
-scripts/               fetch-kokoro.sh（下载上面这些）、kokoro-extras/（生成补充词表）
+scripts/               fetch-kokoro.sh（下载上面这些）、kokoro-extras/（生成补充词表）、package-mac.sh（打可以分发的 Mac 包）
 DailyArchKit/          不依赖界面的共享代码（Swift 包）：数据模型、接口调用、凭证存储、离线缓存、
                        分词、记忆算法、学习数据的本地存储和同步
 DailyArchUITests/      界面自动化测试

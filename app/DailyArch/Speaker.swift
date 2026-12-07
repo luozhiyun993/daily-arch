@@ -62,6 +62,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     /// 已经排进播放器的每一小段：从第几个采样开始、多长、里面每个词的时间。
     @ObservationIgnored private var timeline: [Scheduled] = []
     @ObservationIgnored private var scheduledEnd: Int64 = 0
+    /// 自检时把中间步骤报出来：合成和播放要能分开看（锁屏时系统不给声音输出，但合成照常）。
+    @ObservationIgnored private var report: ((String) -> Void)?
     @ObservationIgnored private var unplayed = 0
     @ObservationIgnored private var synthesisDone = false
     @ObservationIgnored private var ticker: Timer?
@@ -143,6 +145,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
                         try Task.checkCancellation()
                         let chunk = try await kokoro.render(utterance, voice: voice, speed: speed)
                         guard let self, self.generation == generation else { return }
+                        self.report?("synthesised \(String(format: "%.1f", chunk.duration))s of audio")
                         // 一段话读完停一下再读下一段
                         try self.schedule(chunk, id: segment.id, pause: index == plan.count - 1 ? 0.35 : 0, generation: generation)
                         started = true
@@ -156,6 +159,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
             } catch {
                 guard let self, self.generation == generation else { return }
                 self.kokoroProblem = "\(error)"
+                self.report?("failed: \(error)")
                 // 一个字都还没读出来就失败了：换系统语音读，别让用户白点一下
                 if started { self.stop() } else { self.speakWithSystem(usable) }
             }
@@ -200,6 +204,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         let started = Date()
         func elapsed() -> String { String(format: "%.2f", Date().timeIntervalSince(started)) }
         print("SPEAK_TEST start voice=\(Self.voice.id) kokoro=\(kokoroProblem ?? "ok")")
+        report = { print("SPEAK_TEST \($0) after \(elapsed())s") }
+        defer { report = nil }
         speak(text, id: "self-test")
         var last: Range<Int>?
         var heard = false

@@ -40,6 +40,8 @@ targets:
       path: Config/Info.plist
       properties:
         CFBundleDisplayName: 日拱
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.education
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
@@ -89,6 +91,8 @@ targets:
       path: Config/Widget-Info.plist
       properties:
         CFBundleDisplayName: 日拱
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         DAKeychainPrefix: $(AppIdentifierPrefix)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
