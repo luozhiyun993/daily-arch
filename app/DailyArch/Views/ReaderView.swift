@@ -93,6 +93,10 @@ struct ReaderView: View {
             if let article = model.article, !hidesBottomBar { bottomBar(article) }
         }
         .task { await model.load() }
+        // 用户打开了这一篇：它的朗读排到最前面先合成
+        .task(id: model.article?.id) {
+            if let article = model.article { speaker.prepare(Speaker.texts(of: article), urgent: true) }
+        }
         .onDisappear { if speaker.batch == ref { speaker.stop() } }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -229,8 +233,8 @@ struct ReaderView: View {
                         .frame(width: 30, height: 30)
                 }
                 Button(speaking ? "停止朗读" : "朗读全文") {
-                    let segments = (article.blocks ?? []).enumerated().map { index, block in
-                        Speaker.Segment(id: segmentID(index), text: InlineMarkdown.plain(block.text))
+                    let segments = Speaker.texts(of: article).enumerated().map { index, text in
+                        Speaker.Segment(id: segmentID(index), text: text)
                     }
                     speaker.toggle(segments, batch: ref)
                 }

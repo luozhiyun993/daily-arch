@@ -8,6 +8,9 @@ import SwiftUI
 ///
 /// 声音由打进 App 的 Kokoro 模型在本机合成（见 KokoroKit），不联网。
 /// 模型没打进包或者加载失败时，退回系统自带的语音合成。
+///
+/// 合成要时间，所以合成过的声音连同每个词的时间一起存在磁盘上（`SpeechCache`）：
+/// 再读同一段、跳到别的句子，都是直接播存好的。`prepare` 让 App 趁空闲把当天的内容提前合成好。
 @MainActor
 @Observable
 final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
@@ -50,6 +53,11 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         return value == 0 ? 1.0 : value
     }
 
+    /// 一篇文章朗读时的各段文字。提前合成和真正朗读都从这里取，保证是同一份。
+    static func texts(of article: Article) -> [String] {
+        (article.blocks ?? []).map { InlineMarkdown.plain($0.text) }
+    }
+
     static func label(for voice: KokoroVoice) -> String {
         "\(voice.name) · \(voice.british ? "英音" : "美音")\(voice.female ? "女声" : "男声")"
     }
@@ -57,6 +65,17 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     // MARK: 状态
 
     @ObservationIgnored private let kokoro: KokoroEngine?
+    /// 合成好的声音。DA_SPEECH_CACHE=off 时不用（排查问题时用来确认是不是缓存的事）。
+    @ObservationIgnored private let cache: SpeechCache? =
+        ProcessInfo.processInfo.environment["DA_SPEECH_CACHE"] == "off" ? nil : .standard()
+    /// 缓存的键里带着它：换了模型或者改了「文字怎么变成音素」，就改这个字符串，旧的声音自然作废。
+    static let engine = "kokoro-82m-q8/1"
+    /// 等着提前合成的文字，排在前面的先做。
+    @ObservationIgnored private var wanted: [String] = []
+    /// 最近让提前合成过的文字：用户换了音色或语速之后，照着它再合成一遍。
+    @ObservationIgnored private var remembered: [String] = []
+    @ObservationIgnored private var preparing: Task<Void, Never>?
+    @ObservationIgnored private var prepareRun = 0
     /// 每开始或停止一次朗读加一。合成和播放的回调靠它判断自己是不是已经过期。
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var job: Task<Void, Never>?
@@ -105,7 +124,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         let id: String
         let start: Int64
         let length: Int
-        let words: [SpokenChunk.Word]
+        let words: [CachedSpeech.Word]
         /// 这一小段是从段落的第几个字开始合成的：词的位置要加上它才是在整段里的位置。
         let shift: Int
     }
@@ -133,6 +152,16 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         kokoroProblem = problem
         if let problem { Log.speech.error("kokoro unavailable, using the system voice: \(problem, privacy: .public)") }
         synthesizer.delegate = self
+        // 用户在设置里换了音色或语速：准备好的声音是按旧设置合成的，按新的再来一遍
+        var settings = "\(Self.voice.id) \(Self.speed)"
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                let now = "\(Self.voice.id) \(Self.speed)"
+                guard now != settings else { return }
+                settings = now
+                self?.settingsChanged()
+            }
+        }
         // 耳机拔掉、来电话：停下来，不要自己接着读
         NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -191,12 +220,39 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         let voice = (voiceOverride ?? Self.voice).id
         let speed = Self.speed
         let queue = self.queue
+        let cache = self.cache
         job = Task { [weak self] in
             var started = false
+            var fromCache = 0
+            var synthesised = 0
             do {
                 for index in position.segment..<queue.count {
-                    let (text, shift) = Self.rest(of: queue[index].text, from: index == position.segment ? position.offset : 0)
+                    let whole = queue[index].text
+                    let offset = index == position.segment ? position.offset : 0
+                    let key = SpeechCache.key(text: whole, voice: voice, speed: speed, engine: Self.engine)
+
+                    // 这一段已经合成过：直接播存好的。从句子中间开始的话，声音和词的时间一起从那个词切开
+                    if let cached = await cache?.load(key), cached.sampleRate == KokoroEngine.sampleRate {
+                        while let self, self.generation == generation, self.bufferedSeconds > 20 {
+                            try await Task.sleep(for: .milliseconds(300))
+                        }
+                        try Task.checkCancellation()
+                        guard let self, self.generation == generation else { return }
+                        if let part = cached.tail(from: offset) {
+                            self.report?("cached \(String(format: "%.1f", part.duration))s of audio")
+                            try self.schedule(
+                                part.samples, words: part.words, index: index, id: queue[index].id, shift: 0,
+                                pause: 0.35, generation: generation)
+                            started = true
+                        }
+                        fromCache += 1
+                        continue
+                    }
+                    synthesised += 1
+
+                    let (text, shift) = Self.rest(of: whole, from: offset)
                     let plan = try await kokoro.plan(text, voice: voice)
+                    var kept = CachedSpeech(sampleRate: KokoroEngine.sampleRate, samples: [], words: [])
                     for (n, utterance) in plan.enumerated() {
                         // 合成比播放快得多。攒够二十秒就先歇着，不然读长文章时白白费电，用户中途停下的话也都白算了
                         while let self, self.generation == generation, self.bufferedSeconds > 20 {
@@ -206,17 +262,22 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
                         let chunk = try await kokoro.render(utterance, voice: voice, speed: speed)
                         guard let self, self.generation == generation else { return }
                         self.report?("synthesised \(String(format: "%.1f", chunk.duration))s of audio")
+                        let words = chunk.words.map { CachedSpeech.Word(range: $0.range, from: $0.start, to: $0.end) }
                         // 一段话读完停一下再读下一段
                         try self.schedule(
-                            chunk, index: index, id: queue[index].id, shift: shift,
+                            chunk.samples, words: words, index: index, id: queue[index].id, shift: shift,
                             pause: n == plan.count - 1 ? 0.35 : 0, generation: generation)
                         started = true
+                        if shift == 0 { kept.append(samples: chunk.samples, words: words) }
                     }
+                    // 这一段是从头完整合成的：存起来，下次直接播
+                    if shift == 0, !kept.samples.isEmpty { await cache?.store(kept, key: key) }
                 }
                 guard let self, self.generation == generation else { return }
                 self.synthesisDone = true
-                Log.speech.info("synthesis finished")
-                if self.unplayed == 0 { self.finish() }
+                Log.speech.notice("everything is queued: \(fromCache) segments from the cache, \(synthesised) synthesised just now")
+                // 按时钟算的测试模式里没有播放器来数「还剩几段没播」，读没读完由 tick() 看钟决定
+                if !self.clockOnly, self.unplayed == 0 { self.finish() }
             } catch is CancellationError {
                 return
             } catch {
@@ -301,13 +362,91 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         guard let kokoro else { return }
         let voice = Self.voice.id
         Task(priority: .utility) { try? await kokoro.warmUp(voice: voice) }
+        resumePreparing()
     }
 
     /// App 退到后台时调用：停止朗读，把模型占的三四百 MB 内存还给系统。
     func releaseMemory() {
         stop()
+        preparing?.cancel()
+        preparing = nil
         guard let kokoro else { return }
         Task { await kokoro.unload() }
+    }
+
+    // MARK: 提前合成
+
+    /// 把这些文字提前合成好存起来，之后点朗读就不用等。文字必须和真正朗读时的一字不差（缓存按文字认）。
+    /// urgent：用户正开着这一篇，排到最前面。
+    func prepare(_ texts: [String], urgent: Bool = false) {
+        guard kokoro != nil, cache != nil else { return }
+        let usable = texts.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !usable.isEmpty else { return }
+        let known = Set(usable)
+        wanted.removeAll { known.contains($0) }
+        if urgent { wanted.insert(contentsOf: usable, at: 0) } else { wanted.append(contentsOf: usable) }
+        remembered.removeAll { known.contains($0) }
+        remembered.append(contentsOf: usable)
+        if remembered.count > 600 { remembered.removeFirst(remembered.count - 600) }
+        resumePreparing()
+    }
+
+    /// 用户换了音色或语速：最近准备过的内容按新的设置再合成一遍。旧设置的声音留在缓存里，放久了会被清掉。
+    func settingsChanged() {
+        wanted = remembered
+        resumePreparing()
+    }
+
+    /// 省电模式下、机器发烫时不提前合成：那是在替用户花电。
+    private static var mayPrepare: Bool {
+        let process = ProcessInfo.processInfo
+        if process.environment["DA_NO_PREPARE"] == "1" || process.isLowPowerModeEnabled { return false }
+        return process.thermalState == .nominal || process.thermalState == .fair
+    }
+
+    private func resumePreparing() {
+        guard preparing == nil, !wanted.isEmpty, let kokoro, let cache, Self.mayPrepare else { return }
+        prepareRun += 1
+        let run = prepareRun
+        preparing = Task(priority: .utility) { [weak self] in
+            var made = 0
+            var seconds = 0.0
+            let began = Date()
+            while let self, !Task.isCancelled, !self.wanted.isEmpty {
+                let text = self.wanted.removeFirst()
+                let voice = Self.voice.id
+                let speed = Self.speed
+                let key = SpeechCache.key(text: text, voice: voice, speed: speed, engine: Self.engine)
+                if await cache.contains(key) { continue }
+                do {
+                    let plan = try await kokoro.plan(text, voice: voice)
+                    var speech = CachedSpeech(sampleRate: KokoroEngine.sampleRate, samples: [], words: [])
+                    for utterance in plan {
+                        // 用户正在听的时候让路：模型一次只能算一段，不能让正在读的那一篇等
+                        while self.batch != nil { try await Task.sleep(for: .milliseconds(400)) }
+                        try Task.checkCancellation()
+                        let chunk = try await kokoro.render(utterance, voice: voice, speed: speed)
+                        speech.append(
+                            samples: chunk.samples,
+                            words: chunk.words.map { CachedSpeech.Word(range: $0.range, from: $0.start, to: $0.end) })
+                    }
+                    try Task.checkCancellation()
+                    await cache.store(speech, key: key)
+                    made += 1
+                    seconds += speech.duration
+                } catch is CancellationError {
+                    // 做到一半被打断（App 退到后台）：放回去，回来再做
+                    self.wanted.insert(text, at: 0)
+                    break
+                } catch {
+                    Log.speech.error("could not prepare speech: \(String(describing: error), privacy: .public)")
+                }
+            }
+            if made > 0 {
+                Log.speech.notice("prepared \(made) segments, \(Int(seconds))s of audio, in \(String(format: "%.1f", Date().timeIntervalSince(began)))s")
+            }
+            if let self, self.prepareRun == run { self.preparing = nil }
+        }
     }
 
     /// 自检用：DA_SPEAK_TEST=一句英文 启动时，静音读一遍，把模型用了多久、高亮依次走过哪些词打印出来。
@@ -377,25 +516,30 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
 
     // MARK: Kokoro 的播放
 
-    private func schedule(_ chunk: SpokenChunk, index: Int, id: String, shift: Int, pause: Double, generation: Int) throws {
-        let frames = chunk.samples.count + Int(pause * KokoroEngine.sampleRate)
+    /// 把一小段声音排进播放器。words 里的时间是相对这一小段开头的。
+    private func schedule(
+        _ samples: [Float], words: [CachedSpeech.Word], index: Int, id: String, shift: Int, pause: Double, generation: Int
+    ) throws {
+        let frames = samples.count + Int(pause * KokoroEngine.sampleRate)
         guard frames > 0 else { return }
         if clockOnly {
             if clockStart == nil { clockStart = Date() }
             let start = max(scheduledEnd, played(compensated: false))
-            timeline.append(Scheduled(index: index, id: id, start: start, length: chunk.samples.count, words: chunk.words, shift: shift))
+            timeline.append(Scheduled(index: index, id: id, start: start, length: samples.count, words: words, shift: shift))
             scheduledEnd = start + Int64(frames)
         } else {
             let (audio, player) = try startedAudio()
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
                   let channel = buffer.floatChannelData?[0] else { return }
             buffer.frameLength = AVAudioFrameCount(frames)
-            chunk.samples.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: chunk.samples.count) }
-            (channel + chunk.samples.count).update(repeating: 0, count: frames - chunk.samples.count)
+            if !samples.isEmpty {
+                samples.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: samples.count) }
+            }
+            (channel + samples.count).update(repeating: 0, count: frames - samples.count)
 
             // 合成跟不上播放时，播放器会空转一会儿：这一段实际是从「现在」开始响的
             let start = max(scheduledEnd, position(audio, player, compensated: false))
-            timeline.append(Scheduled(index: index, id: id, start: start, length: chunk.samples.count, words: chunk.words, shift: shift))
+            timeline.append(Scheduled(index: index, id: id, start: start, length: samples.count, words: words, shift: shift))
             scheduledEnd = start + Int64(frames)
             unplayed += 1
             player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -473,7 +617,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         guard let playing = timeline.last(where: { $0.start <= now }) else { return }
         let seconds = Double(now - playing.start) / KokoroEngine.sampleRate
         // 词和词之间的空隙里，高亮留在刚读完的那个词上
-        let range = playing.words.last(where: { $0.start <= seconds }).map {
+        let range = playing.words.last(where: { $0.from <= seconds }).map {
             ($0.range.lowerBound + playing.shift)..<($0.range.upperBound + playing.shift)
         }
         if currentID != playing.id { currentID = playing.id }

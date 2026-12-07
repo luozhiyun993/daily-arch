@@ -389,6 +389,20 @@ public actor APIClient {
         return try HTTP.decode(Out.self, try await authorized("GET", "v1/push/logs")).logs
     }
 
+    // MARK: 选中文字的翻译
+
+    /// 把选中的一句话或一段短语翻译成中文。context 是它所在的句子或段落，只用来帮 AI 理解。
+    public func translate(_ text: String, context: String? = nil, title: String? = nil) async throws -> String {
+        struct In: Encodable {
+            let text: String
+            let context: String?
+            let title: String?
+        }
+        struct Out: Decodable { let zh: String }
+        let body = try ServerJSON.encode(In(text: text, context: context, title: title))
+        return try HTTP.decode(Out.self, try await authorized("POST", "v1/ai/translate", body: body)).zh
+    }
+
     // MARK: 划词提问
 
     /// 就划出的一段文字向 AI 提问。返回的流一段一段给出回答的文字，回答完整结束时正常结束；

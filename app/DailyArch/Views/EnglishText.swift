@@ -501,6 +501,16 @@ private struct WordPopover: View {
 
     @State private var lookup = Lookup.loading
 
+    /// 句子和短语的中文：内容里带着就用带着的，没有就问 AI 要。
+    private enum Translation: Equatable {
+        case none
+        case loading
+        case done(String)
+        case failed(String)
+    }
+
+    @State private var translation = Translation.none
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             switch target.kind {
@@ -515,9 +525,40 @@ private struct WordPopover: View {
         .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
         .onTapGesture {} // 点浮窗内部不收起
         .task(id: target.text) {
-            guard target.kind == .word else { return }
-            await load()
+            if target.kind == .word { await load() } else { await translate() }
         }
+    }
+
+    /// 选中的是短语时，把它所在的句子一起给 AI，译文才贴合上下文；选中的是整句时给整段。
+    private var translationContext: String? {
+        let around = target.kind == .phrase ? target.sentence : target.paragraph
+        return around == target.text ? nil : around
+    }
+
+    private func translate() async {
+        if let zh = target.zh, !zh.isEmpty { return }
+        guard let translator = app.translator else { return }
+        if let known = translator.cached(target.text, context: translationContext) {
+            translation = .done(known)
+            return
+        }
+        translation = .loading
+        do {
+            translation = .done(try await translator.translate(
+                target.text, context: translationContext, title: target.origin.title))
+        } catch Translator.Failure.message(let message) {
+            translation = .failed(message)
+        } catch {
+            // 这台服务器没有翻译，或者浮窗已经收起：不显示任何东西
+            translation = .none
+        }
+    }
+
+    /// 浮窗里显示的中文，也是加入复盘时记下的释义。
+    private var chinese: String? {
+        if let zh = target.zh, !zh.isEmpty { return zh }
+        if case .done(let zh) = translation { return zh }
+        return nil
     }
 
     private func load() async {
@@ -639,12 +680,33 @@ private struct WordPopover: View {
             Spacer(minLength: 4)
             SpeakButton(text: target.text, id: "popover-sentence")
         }
-        if let zh = target.zh, !zh.isEmpty {
+        if let zh = chinese {
             Text(zh)
                 .font(.system(size: 13))
                 .foregroundStyle(Palette.secondary)
-                .lineLimit(4)
+                .lineLimit(6)
                 .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("popover-translation")
+        } else if translation == .loading {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("翻译中…")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.secondary)
+            }
+            .frame(height: 18)
+        } else if case .failed(let message) = translation {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(message)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.clayText)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("重试") { Task { await translate() } }
+                    .font(.system(size: 12, weight: .semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Palette.ink)
+            }
         }
         HStack(spacing: 8) {
             let saved = learning.snapshot.isSaved(.sentence, target.text)
@@ -652,7 +714,7 @@ private struct WordPopover: View {
                 Task {
                     // 短语没有现成的中文，记下它所在的句子
                     await learning.add(MemoryItem(
-                        type: .sentence, text: target.text, meaning: target.zh,
+                        type: .sentence, text: target.text, meaning: chinese,
                         context: target.kind == .phrase ? target.sentence : nil, origin: .selected,
                         sourceRef: target.origin.ref, sourceTitle: target.origin.title, createdAt: Date()))
                 }

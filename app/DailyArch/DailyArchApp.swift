@@ -98,6 +98,8 @@ final class AppModel {
     private(set) var learning: LearningModel?
     /// 划词提问。
     private(set) var asks: AskModel?
+    /// 选中文字的翻译。
+    private(set) var translator: Translator?
     /// 设备、令牌这些账号相关的接口直接用它调。
     private(set) var client: APIClient?
     let speaker = Speaker()
@@ -155,6 +157,9 @@ final class AppModel {
         self.learningStore = learningStore
         self.learning = learning
         self.asks = AskModel(client: client, learning: learning) { [weak self] in
+            self?.signOut(revoke: false)
+        }
+        self.translator = Translator(client: client, userID: credentials.userID) { [weak self] in
             self?.signOut(revoke: false)
         }
         learning.onChange = { snapshot in
@@ -217,9 +222,28 @@ final class AppModel {
         self.store = nil
         self.learning = nil
         self.asks = nil
+        self.translator = nil
         self.learningStore = nil
         self.credentials = nil
         self.recoveryCodeToShow = nil
+    }
+
+    /// 把今天的一卒和日读提前合成成声音，之后点朗读不用等。打开 App、回到前台、发现新内容之后都会走到这里；
+    /// 已经合成过的会跳过，所以多调几次没有代价。
+    func prepareSpeech() async {
+        guard let store else { return }
+        let day = DayString.make(Date())
+        var daily = try? await store.fetchDaily(day: day)
+        if daily == nil { daily = await store.cachedDaily(day: day) }
+        guard let daily else { return }
+        var texts = daily.briefs.map { InlineMarkdown.plain($0.text) }
+        // 一天的日读通常只有一两篇；多了也只准备前几篇，免得一打开就算很久
+        for summary in daily.articles.prefix(4) {
+            var article = await store.cachedArticle(id: summary.id)
+            if article == nil { article = try? await store.fetchArticle(id: summary.id) }
+            if let article { texts += Speaker.texts(of: article) }
+        }
+        speaker.prepare(texts)
     }
 
     /// 问服务端有没有新内容。App 不在前台时（Mac 上窗口在后面）发通知，在前台时只刷新列表。
@@ -242,6 +266,8 @@ final class AppModel {
             // 没网之类的，下次再问
             Log.app.info("content check failed: \(String(describing: error), privacy: .public)")
         }
+        // 没网时也走一遍：已经下载过的内容照样可以提前合成
+        await prepareSpeech()
     }
 
     #if DEBUG

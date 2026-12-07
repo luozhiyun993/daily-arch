@@ -695,6 +695,51 @@ final class OnboardingFlowTests: XCTestCase {
         shot("ask-11-deleted")
     }
 
+    /// 选中一句话：内容里没有现成的中文，浮窗里出现 AI 给的译文；再选一次是直接显示，不再问。
+    /// 和 testAskAboutSelection 一样要对着假的上游跑（它把要翻译的内容原样带回来，前面加「【译】」）。
+    func testTranslatesSelection() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let code = env["DA_REG_CODE"], !code.isEmpty, env["DA_ASK_TEST"] == "1" else {
+            throw XCTSkip("DA_ASK_TEST is not set")
+        }
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchEnvironment["DA_RESET"] = "1"
+        app.launchEnvironment["DA_MUTE"] = "1"
+        passSilentClock()
+        app.launchEnvironment["DA_AUTOSETUP_URL"] = env["DA_URL"] ?? "http://127.0.0.1:8080"
+        app.launchEnvironment["DA_AUTOSETUP_CODE"] = code
+        app.launch()
+        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "URL shortener")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 20))
+        card.tap()
+        let paragraph = element(containing: "A URL shortener maps a long address")
+        XCTAssertTrue(paragraph.waitForExistence(timeout: 10))
+        let translation = app.descendants(matching: .any)["popover-translation"]
+
+        // 长按选中第一句
+        let spot = paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.08))
+        spot.press(forDuration: 0.8)
+        XCTAssertTrue(app.buttons["复制"].waitForExistence(timeout: 10), "long press selects the sentence")
+        XCTAssertTrue(translation.waitForExistence(timeout: 20), "the popover shows a translation")
+        XCTAssertTrue(translation.label.hasPrefix("【译】A URL shortener maps a long address"), translation.label)
+        XCTAssertFalse(translation.label.contains("The hard part"), "only the selected sentence is translated: \(translation.label)")
+        XCTAssertTrue(app.buttons["朗读"].exists, "the popover can read the selection aloud")
+        shot("translate-1-sentence")
+
+        // 加入复盘：译文作为释义记下来
+        app.buttons["加入复盘"].tap()
+        XCTAssertTrue(app.buttons["已加入"].waitForExistence(timeout: 5))
+
+        // 点一下标题把浮窗收起，再回来选这一句：译文立刻就在（本机记着，不再问服务端）
+        element(containing: "keeps its keys unique").tap()
+        sleep(1)
+        XCTAssertFalse(translation.exists, "the sentence popover is gone")
+        spot.press(forDuration: 0.8)
+        XCTAssertTrue(translation.waitForExistence(timeout: 3), "a repeated selection shows the remembered translation")
+        XCTAssertTrue(translation.label.hasPrefix("【译】A URL shortener"), translation.label)
+    }
+
     private func open(section title: String) {
         let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 10), "section card \(title)")
@@ -719,6 +764,11 @@ final class OnboardingFlowTests: XCTestCase {
         } else {
             app.launchEnvironment["DA_SILENT_CLOCK"] = "1"
         }
+        // 平时两条路都会走到：第一次跑是现合成，之后模拟器里有存好的声音。
+        // 加 TEST_RUNNER_DA_SPEECH_CACHE=off 可以强制每次都现合成
+        if env["DA_SPEECH_CACHE"] == "off" {
+            app.launchEnvironment["DA_SPEECH_CACHE"] = "off"
+        }
         app.launchEnvironment["DA_AUTOSETUP_URL"] = env["DA_URL"] ?? "http://127.0.0.1:8080"
         app.launchEnvironment["DA_AUTOSETUP_CODE"] = code
         app.launch()
@@ -738,7 +788,8 @@ final class OnboardingFlowTests: XCTestCase {
 
         app.buttons["朗读全文"].tap()
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
-        XCTAssertEqual(percent(), 0)
+        // 声音已经提前合成好的话是立刻开始读的，读到这个数的时候可能已经走了一两个词
+        XCTAssertLessThanOrEqual(percent(), 3)
         // 读起来之后进度自己往前走
         wait("progress advances while reading") { percent() > 0 }
         shot("speak-1-progress")
@@ -748,18 +799,23 @@ final class OnboardingFlowTests: XCTestCase {
         for _ in 0..<3 { app.buttons["下一句"].tap() }
         let third = percent()
         XCTAssertGreaterThan(third, beforeSkip + 5)
-        // 上一句：刚跳过来还没出声，点一下就是再往前一句
+        // 上一句：这一句才刚开始响，连点两下，退到了前面的句子
+        //（点第一下时这一句可能已经响了一会儿，那一下是回句首；紧接着的第二下一定是往前一句）
+        app.buttons["上一句"].tap()
         app.buttons["上一句"].tap()
         let second = percent()
         XCTAssertLessThan(second, third)
-        // 读了一会儿之后再点上一句：回到这一句的开头，而不是更前面
+        // 读了一会儿之后再点上一句：回到正在读的这一句的开头，不会退到比刚才更前面
         wait("reading resumes after a skip") { percent() > second }
-        sleep(3)
-        XCTAssertGreaterThan(percent(), second)
+        sleep(2)
+        let mid = percent()
+        XCTAssertGreaterThan(mid, second)
         app.buttons["上一句"].tap()
-        XCTAssertEqual(percent(), second, "going back mid-sentence restarts the sentence")
-        // 跳过去之后正文里的高亮也跟过去（进度接着走说明在读）
-        wait("reading resumes after going back") { percent() > second }
+        let back = percent()
+        XCTAssertLessThanOrEqual(back, mid, "going back never moves forward")
+        XCTAssertGreaterThanOrEqual(back, second, "going back mid-sentence restarts the sentence instead of leaving it")
+        // 跳过去之后接着读（进度接着走说明在读）
+        wait("reading resumes after going back") { percent() > back }
 
         // 点进度条靠后的位置：跳到那附近的一句开头，页面跟着滚到那一段
         let meta = element(containing: "约 1 分钟")
@@ -773,7 +829,7 @@ final class OnboardingFlowTests: XCTestCase {
         // 拖回开头
         bar.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
             .press(forDuration: 0.2, thenDragTo: bar.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.5)))
-        XCTAssertEqual(percent(), 0)
+        XCTAssertLessThanOrEqual(percent(), 3)
         wait("the page scrolls back to the beginning", timeout: 5) { abs(meta.frame.minY - metaTop) < 20 }
 
         // 一直点下一句：过了最后一句就是读完，进度条收起
@@ -797,9 +853,10 @@ final class OnboardingFlowTests: XCTestCase {
     /// Mac 锁着屏时系统不给声音输出，模拟器里一开始朗读 App 就卡死。
     /// 这时给测试加 TEST_RUNNER_DA_SILENT_CLOCK=1：照常合成，不开声音设备，朗读之外的步骤照样能验证。
     private func passSilentClock() {
-        if ProcessInfo.processInfo.environment["DA_SILENT_CLOCK"] == "1" {
-            app.launchEnvironment["DA_SILENT_CLOCK"] = "1"
-        }
+        let env = ProcessInfo.processInfo.environment
+        if env["DA_SILENT_CLOCK"] == "1" { app.launchEnvironment["DA_SILENT_CLOCK"] = "1" }
+        // 排查用：不提前合成朗读的声音（它在后台占着处理器）
+        if env["DA_NO_PREPARE"] == "1" { app.launchEnvironment["DA_NO_PREPARE"] = "1" }
     }
 
     private func scroll(to element: XCUIElement) {

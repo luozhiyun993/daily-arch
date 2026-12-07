@@ -325,3 +325,36 @@ final class AskClientTests: XCTestCase {
         XCTAssertEqual(got, [saved])
     }
 }
+
+final class TranslateClientTests: XCTestCase {
+    func testSendsTheSelectionWithItsContext() async throws {
+        let transport = StubTransport([sessionOK, .init(status: 200, body: #"{"zh":"在 1583 年 12 月 28 日傍晚"}"#)])
+        let client = APIClient(credentials: credentials, transport: transport)
+        let zh = try await client.translate(
+            "On the evening of December 28, 1583", context: "On the evening of December 28, 1583, the ship set sail.")
+        XCTAssertEqual(zh, "在 1583 年 12 月 28 日傍晚")
+
+        let sent = transport.requests[1]
+        XCTAssertEqual(sent.url?.path, "/v1/ai/translate")
+        XCTAssertEqual(sent.httpMethod, "POST")
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: sent.httpBody ?? Data()) as? [String: Any])
+        XCTAssertEqual(json["text"] as? String, "On the evening of December 28, 1583")
+        XCTAssertEqual((json["context"] as? String)?.hasSuffix("the ship set sail."), true)
+        // 没有的字段不发，服务端不认识多余的字段
+        XCTAssertEqual(Set(json.keys), ["text", "context"])
+    }
+
+    func testOldServerAnswersNotFound() async {
+        // 还没有这个接口的旧服务端
+        let transport = StubTransport([sessionOK, .init(status: 404, body: "404 page not found\n")])
+        let client = APIClient(credentials: credentials, transport: transport)
+        do {
+            _ = try await client.translate("set sail")
+            XCTFail("expected an error")
+        } catch APIError.server(let status, _, _) {
+            XCTAssertEqual(status, 404)
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
+    }
+}
