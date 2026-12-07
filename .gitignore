@@ -6,3 +6,6 @@ xcuserdata/
 DerivedData/
 .build/
 .swiftpm/
+# 本机朗读用的模型和运行库，几百 MB，用 app/scripts/fetch-kokoro.sh 下载
+/app/KokoroAssets/
+/app/KokoroKit/Vendor/

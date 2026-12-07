@@ -10,6 +10,9 @@ options:
 packages:
   DailyArchKit:
     path: DailyArchKit
+  # 本机朗读。它要的运行库和模型不在 git 里，先跑 scripts/fetch-kokoro.sh
+  KokoroKit:
+    path: KokoroKit
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -23,8 +26,13 @@ targets:
       - path: DailyArch
         excludes:
           - "**/*.md"
+      # 朗读用的模型、音色和发音词典，整个目录原样打进 App
+      - path: KokoroAssets
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: DailyArchKit
+      - package: KokoroKit
       # 桌面小组件只有 iOS 版：它和 App 之间靠共用的钥匙串分组传数据（见 WidgetShare.swift），Mac 上没有做。
       - target: DailyArchWidget
         platformFilter: iOS

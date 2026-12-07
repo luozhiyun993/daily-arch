@@ -5,12 +5,21 @@
 - **每日**：一卒和日读，按日期翻看。正文里点词出浮窗（音标、发音、释义、加入复盘），长按选整句，可以朗读。
 - **实战**：按栏目列出学习项目，每个项目分几节，每节由内容块组成（词汇、句型、对话、问答、短文、提纲、对比、图、代码、数字、说明、自查，共 12 种），带简单的遮挡练习。
 - **复盘**：记忆本（单词 / 句子 / 段落，可搜索、可手动添加）和按记忆曲线的复习。
-- **我的**：足迹（月历）、设备（关联新设备、重置恢复码）、Agent 接入（令牌、配额、推送记录）、设置（等级、朗读口音和语速、通知）。
+- **我的**：足迹（月历）、设备（关联新设备、重置恢复码）、Agent 接入（令牌、配额、推送记录）、设置（等级、朗读音色和语速、通知）。
 - **iOS 桌面小组件**：今天的一卒。
 
 ## 跑起来
 
 先把服务端跑起来，导入词典并放一点示例内容，见 [server/README.md](../server/README.md)。
+
+朗读用的模型和运行库有三百多 MB，不在 git 里。第一次先下载（之后不用再跑，没有它们工程编译不过）：
+
+```bash
+cd app && scripts/fetch-kokoro.sh
+# 访问不了 huggingface.co 时：HF_ENDPOINT=https://hf-mirror.com scripts/fetch-kokoro.sh
+```
+
+然后打开工程：
 
 ```bash
 open app/DailyArch.xcodeproj
@@ -57,9 +66,25 @@ xcrun devicectl device install app --device <设备 ID> build-ios/Build/Products
 
 服务端连同数据搬到新地址后，不用退出重新关联：「我的 → 服务器」里把地址改成新的。App 会先用这台设备的凭证去新地址试一下，新服务器认得才保存。公网地址必须是 https；本机、局域网和 Tailscale 地址可以用 http。
 
-## 朗读音色
+## 朗读
 
-朗读用系统的语音合成，会自动选这个口音下设备上装着的最好的音色（优质 > 增强 > 默认），「我的」页能看到现在用的是哪个。默认音色比较生硬，更好的要自己下载：iPhone 在「设置 → 辅助功能 → 朗读内容 → 声音 → 英语」，Mac 在「系统设置 → 辅助功能 → 朗读内容 → 系统语音 → 管理语音」。
+声音由打进 App 的 [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) 模型在设备上合成，不联网，也不经过服务端。「我的 → 朗读音色」里有 28 个英语音色（美音、英音，女声、男声），每个都能先试听；口音跟着音色走。语速仍然是慢、正常、快三档。
+
+一句话是这样变成声音的（代码在 `KokoroKit/`）：
+
+1. **英文 → 音素**（`EnglishG2P.swift`、`Lexicon.swift`）。照着 Kokoro 配套的发音库 misaki 写的 Swift 版：查它的两本发音词典（每种口音约 18 万词），处理数字、金额、年份、缩写、复数和时态变形。和原版对比的测试见下面「测试」。
+2. **音素 → 声音**（`KokoroEngine.swift`）。用 ONNX Runtime 跑 8 位量化的模型（92 MB）。一段话按句子切开，一小段一小段地合成、边合成边播，所以点下去一两秒就出声。
+3. **高亮**。模型除了声音还给出每个音素的时长，据此算出每个词的起止时间，播到哪个词就高亮哪个词（`Speaker.swift`）。
+
+需要知道的几点：
+
+- **词性是估的**。record、present、read 这类词，名词和动词念法不同。原版用 spaCy 判断词性，这里用系统自带的 NaturalLanguage，再加几条看前后词的规则，偶尔会判断错。
+- **词典里没有的词**。原版交给 espeak（GPL 协议，不能打进 App）。这里的做法是：技术词和专有名词提前用 espeak 念好存成补充词表（`KokoroKit/Sources/KokoroKit/Resources/extra_*.json`，由 `scripts/kokoro-extras/` 生成，espeak 念错的在那里手工改）；再没有的，拆成认识的词，或者按拼写猜。想让某个词念对，把它加进 `scripts/kokoro-extras/make_extras.py` 的 `OVERRIDES`。
+- **速度**。Mac 上合成 9 秒的话用 1 秒。iOS 用的运行库版本旧一些（上游还没发新版的 iOS 包），同一段话慢四倍左右，见 `scripts/fetch-kokoro.sh` 开头的说明。
+- **内存**。模型加载后占三四百 MB。iOS 上 App 退到后台时会放掉，回到前台再加载。
+- **退路**。模型没打进包或者加载失败时用系统自带的语音合成，「我的」页的说明里会写原因。
+
+用到的东西和来源：Kokoro-82M 模型和音色（Apache-2.0，ONNX 版来自 onnx-community）、misaki 的发音词典（Apache-2.0）、ONNX Runtime（MIT；微软官方的预编译包在开发环境里下载不到，用的是 sherpa-onnx 团队从官方源码编出来的静态库）。下载地址、固定的版本和校验值都在 `scripts/fetch-kokoro.sh` 和 `scripts/kokoro.sha256` 里。
 
 ## 结构
 
@@ -67,7 +92,8 @@ xcrun devicectl device install app --device <设备 ID> build-ios/Build/Products
 project.yml            Xcode 工程的定义。工程文件由 XcodeGen 生成：cd app && xcodegen
 DailyArch/             App 的界面代码
   DailyArchApp.swift     入口、登录状态、后台刷新
-  Services.swift         学习数据在界面层的入口（LearningModel）、朗读（Speaker）
+  Services.swift         学习数据在界面层的入口（LearningModel）
+  Speaker.swift          朗读：调 KokoroKit 合成、播放、告诉界面读到了哪个词
   Notifier.swift         本机通知、给小组件传数据
   Theme.swift            颜色、字体、按钮和卡片样式
   Views/Face.swift       会浮动的笑脸、来源色块、流动的渐变底色、「内容到达」的三个点
@@ -77,6 +103,9 @@ DailyArch/             App 的界面代码
   DebugSnapshot.swift    开发用：不显示窗口，直接把 Mac 的界面渲染成图
   Fonts/                 打包的字体，见里面的 README
 DailyArchWidget/       iOS 桌面小组件
+KokoroKit/             本机朗读（Swift 包）：英文转音素、跑 Kokoro 模型、算每个词的时间
+KokoroAssets/          模型、音色、发音词典，整个目录打进 App（不在 git 里，fetch-kokoro.sh 下载）
+scripts/               fetch-kokoro.sh（下载上面这些）、kokoro-extras/（生成补充词表）
 DailyArchKit/          不依赖界面的共享代码（Swift 包）：数据模型、接口调用、凭证存储、离线缓存、
                        分词、记忆算法、学习数据的本地存储和同步
 DailyArchUITests/      界面自动化测试
@@ -100,10 +129,19 @@ cd app && TEST_RUNNER_DA_REG_CODE=<注册口令> xcodebuild test -project DailyA
   -scheme DailyArch -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
 
-界面测试有四条，需要服务端里有 `seed-sample.sh` 推的示例内容和导入好的词典：
+朗读的包单独测（要先跑过 `fetch-kokoro.sh`，否则相关测试跳过）：
+
+```bash
+cd app/KokoroKit && swift test
+```
+
+其中 `G2PTests` 把 App 自带的示例内容和一批刁钻的句子（三千多个词）转成音素，和 misaki 原版的输出逐词对比，不同的要少于 1.5%（现在是 0.9%，大多是有意不同：比如原版把 `/` 念成 slash，这里只停顿）。`EngineTests` 真的跑模型，检查出来的声音和每个词的时间。
+
+界面测试需要服务端里有 `seed-sample.sh` 推的示例内容和导入好的词典。测试时朗读照常合成和播放，只是音量为零（`DA_MUTE=1`）：
 
 - `testCreateReadAndSignOut`：输错口令 → 输对 → 恢复码 → 每日 → 阅读、译文 → 点词、加入复盘、整句 → 朗读 → 读完了 → 翻日期 → 退出 → 重启仍在引导页。
 - `testScenesReviewAndMe`：一卒加入复盘 → 实战项目、学完一节、各种内容块、对话练习 → 复习一轮 → 手动添加（词典自动带出）→ 条目详情 → 足迹 → 设备（生成关联码）→ Agent 接入（建令牌）→ 退出。
+- `testChooseVoice`：我的 → 朗读音色 → 试听一个（等它自己读完）→ 选另一个 → 设置页跟着变。
 - `testNotificationAndWidget`（要加 `TEST_RUNNER_DA_NOTIFY_TEST=1`）：打开通知，等外面推一条新的一卒，看「内容到达」和通知横幅。需要另一个进程在测试写出 `ready.txt` 之后推内容，平时不跑。
 - `testWidgetOnHomeScreen`（要加 `TEST_RUNNER_DA_WIDGET_TEST=1`）：把小组件加到模拟器桌面。它操作的是系统桌面，步骤跟系统版本和语言有关，平时不跑。
 
@@ -116,7 +154,8 @@ cd app && TEST_RUNNER_DA_REG_CODE=<注册口令> xcodebuild test -project DailyA
 - **凭证存在哪**：iOS 和正式构建存在系统钥匙串里。Mac 的开发构建存在 App 沙盒里的一个文件中，因为没有开发者账号签名的 Mac App 每次重新编译后读钥匙串都会弹密码框。
 - **学习数据存在哪**：记忆本、复习记录、进度、足迹存在 App 沙盒里的一个 JSON 文件中，改动后自动同步到服务端。退出设备时本机这份会清掉，服务端的还在。
 - **离线**：看过的内容和查过的词按原样缓存在磁盘上，没网时能读、能复习，并提示「离线中」。离线时的改动等有网了再同步。
-- **朗读**：用系统自带的语音合成，不联网。想要更自然的声音，可以在系统设置的「辅助功能 → 朗读内容 → 声音」里下载英语的增强音质。
+- **朗读**：模型在设备上跑，不联网，见上面「朗读」一节。App 因此大了一百多 MB。
+- **自检**：带 `DA_SPEAK_TEST="一句英文"` 启动时，App 会静音读一遍，把多久出声、高亮依次走过哪些词打印到标准输出。改了朗读相关的代码之后可以用它在命令行里确认整条链路是通的。
 - **通知**：没有付费开发者账号用不了苹果的远程推送，所以是 App 自己去问服务端：开着时每 15 分钟一次，iOS 在后台时由系统不定期叫醒（时机由系统决定，可能晚几十分钟到几小时）。两种通知默认都关着，在「我的」里打开。
 - **小组件只有 iOS 版**，Mac 上没有做。小组件自己不联网，显示的是 App 上一次拿到的当天的一卒。
 - **只有浅色**：目前强制浅色外观，深色模式还没设计。

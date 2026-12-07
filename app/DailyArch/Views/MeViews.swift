@@ -1,4 +1,5 @@
 import DailyArchKit
+import KokoroKit
 import SwiftUI
 
 // 「我的」：足迹、同步、设备、Agent 接入、设置、退出。
@@ -19,13 +20,15 @@ struct MeView: View {
     @Environment(AppModel.self) private var app
     @Environment(LearningModel.self) private var learning
     @AppStorage("userLevel") private var userLevelRaw = CEFR.b1.rawValue
-    @AppStorage("voiceAccent") private var accent = "en-US"
+    @AppStorage(Speaker.voiceKey) private var voiceID = KokoroVoice.standard
+    @Environment(Speaker.self) private var speaker
     @AppStorage("speechSpeed") private var speed = 1.0
     @AppStorage(Notifier.Keys.newContent) private var notifyContent = false
     @AppStorage(Notifier.Keys.review) private var notifyReview = false
     @AppStorage(Notifier.Keys.reviewMinutes) private var reviewMinutes = Notifier.Keys.defaultReviewMinutes
     @State private var confirmSignOut = false
     @State private var changingServer = false
+    @State private var choosingVoice = false
     @State private var notificationsDenied = false
     @State private var syncing = false
 
@@ -70,13 +73,20 @@ struct MeView: View {
                         .labelsHidden().tint(Palette.ink).fixedSize()
                     }
                     line
-                    row("朗读口音") {
-                        Picker("朗读口音", selection: $accent) {
-                            Text("美音").tag("en-US")
-                            Text("英音").tag("en-GB")
+                    Button { choosingVoice = true } label: {
+                        row("朗读音色") {
+                            Text(Speaker.label(for: KokoroVoice.named(voiceID) ?? Speaker.voice))
+                                .font(.system(size: 13))
+                                .foregroundStyle(Palette.secondary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Palette.secondary)
                         }
-                        .pickerStyle(.segmented).labelsHidden().fixedSize()
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("朗读音色")
                     line
                     row("朗读语速") {
                         Picker("朗读语速", selection: $speed) {
@@ -85,13 +95,6 @@ struct MeView: View {
                             Text("快").tag(1.2)
                         }
                         .pickerStyle(.segmented).labelsHidden().fixedSize()
-                    }
-                    line
-                    row("朗读音色") {
-                        Text(Speaker.voiceSummary(for: accent).name)
-                            .font(.system(size: 13))
-                            .foregroundStyle(Palette.secondary)
-                            .lineLimit(1)
                     }
                     line
                     row("新内容通知") {
@@ -149,6 +152,7 @@ struct MeView: View {
         }
         .background(Palette.ivory)
         .sheet(isPresented: $changingServer) { ServerSheet() }
+        .sheet(isPresented: $choosingVoice) { VoiceSheet() }
         .onChange(of: notifyContent) { if notifyContent { askPermission { notifyContent = false } } }
         .onChange(of: notifyReview) {
             if notifyReview { askPermission { notifyReview = false } }
@@ -170,8 +174,8 @@ struct MeView: View {
     private var settingsHint: String {
         if notificationsDenied { return "系统设置里关掉了日拱的通知，要先在那里打开。" }
         var hint = "与你的等级相同或高一级的日读，会标上「适合你」。"
-        if !Speaker.voiceSummary(for: accent).upgraded {
-            hint += "朗读现在用的是系统默认音色，比较生硬：在系统设置 → 辅助功能 → 朗读内容 → 声音里下载英语的「优质」或「增强」音色，这里会自动用上。"
+        if let problem = speaker.kokoroProblem {
+            hint += "本机的语音模型用不了（\(problem)），朗读暂时用的是系统语音。"
         }
         if notifyContent { hint += "新内容通知靠 App 定时去问服务器，可能晚一会儿才到，一天最多 \(Notifier.dailyCap) 条。" }
         return hint
@@ -873,7 +877,85 @@ struct AgentView: View {
     }
 }
 
-/// 不带标题的输入框（标题只给读屏用）。
+/// 选朗读的音色。每个都可以先试听。
+struct VoiceSheet: View {
+    @Environment(Speaker.self) private var speaker
+    @AppStorage(Speaker.voiceKey) private var selected = KokoroVoice.standard
+
+    private static let groups: [(title: String, voices: [KokoroVoice])] = [
+        ("美音 · 女声", KokoroVoice.all.filter { !$0.british && $0.female }),
+        ("美音 · 男声", KokoroVoice.all.filter { !$0.british && !$0.female }),
+        ("英音 · 女声", KokoroVoice.all.filter { $0.british && $0.female }),
+        ("英音 · 男声", KokoroVoice.all.filter { $0.british && !$0.female }),
+    ]
+
+    var body: some View {
+        SheetScaffold(title: "朗读音色") {
+            Text("声音由 App 自带的模型在这台设备上合成，不用联网。点名字选用，点右边的喇叭先听一听。每组里越靠前的音质越好。")
+                .font(.system(size: 13))
+                .foregroundStyle(Palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(Self.groups, id: \.title) { group in
+                SourceLabel(text: group.title)
+                VStack(spacing: 0) {
+                    ForEach(Array(group.voices.enumerated()), id: \.element.id) { index, voice in
+                        if index > 0 { Rectangle().fill(Palette.hairline).frame(height: 1) }
+                        row(voice)
+                    }
+                }
+                .card()
+            }
+        }
+        .onDisappear { if speaker.batch?.hasPrefix(Self.previewPrefix) == true { speaker.stop() } }
+    }
+
+    private static let previewPrefix = "voice-preview-"
+
+    private func row(_ voice: KokoroVoice) -> some View {
+        let previewID = Self.previewPrefix + voice.id
+        let playing = speaker.batch == previewID
+        return HStack(spacing: 10) {
+            Button { selected = voice.id } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: selected == voice.id ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 17))
+                        .foregroundStyle(selected == voice.id ? Palette.clay : Palette.hairline)
+                    Text(voice.name)
+                        .font(.system(size: 15, weight: selected == voice.id ? .semibold : .regular))
+                    if voice.recommended {
+                        Text("推荐")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.clayText)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Palette.clay.opacity(0.12), in: Capsule())
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("voice-\(voice.id)")
+            .accessibilityAddTraits(selected == voice.id ? .isSelected : [])
+            Button {
+                if playing {
+                    speaker.stop()
+                } else {
+                    let text = "Hi, I'm \(voice.name). Let's read today's English together."
+                    speaker.speak([.init(id: previewID, text: text)], batch: previewID, voice: voice)
+                }
+            } label: {
+                Image(systemName: playing ? "stop.fill" : "speaker.wave.2")
+            }
+            .buttonStyle(PillButtonStyle(square: true, compact: true))
+            .accessibilityLabel(playing ? "停止试听" : "试听 \(voice.name)")
+            .accessibilityIdentifier("preview-\(voice.id)")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+}
+
 /// 更换服务器地址。服务端搬家（数据一起搬）之后用，不用退出重新关联。
 struct ServerSheet: View {
     @Environment(AppModel.self) private var app
@@ -939,6 +1021,7 @@ struct ServerSheet: View {
     }
 }
 
+/// 不带标题的输入框（标题只给读屏用）。
 struct LabeledFieldBare: View {
     let title: String
     @Binding var text: String

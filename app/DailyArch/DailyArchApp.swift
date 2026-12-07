@@ -14,6 +14,9 @@ struct DailyArchApp: App {
     init() {
         Typeface.registerBundled()
         UNUserNotificationCenter.current().delegate = NotificationPresenter.shared
+        // 朗读的命令行自检（DA_SPEAK_TEST），不依赖有没有窗口
+        let speaker = _model.wrappedValue.speaker
+        Task { await speaker.selfTestIfRequested() }
         #if DEBUG && os(macOS)
         if DebugSnapshot.requested { DebugSnapshot.run(model: _model.wrappedValue) }
         #endif
@@ -27,6 +30,8 @@ struct DailyArchApp: App {
                 // 目前只有浅色一套配色（设计文档 3.9 节）。
                 .preferredColorScheme(.light)
                 .tint(Palette.ink)
+                // 朗读的模型加载要一两秒，趁启动的时候在后台先加载好
+                .task { model.speaker.warmUp() }
         }
         #if os(macOS)
         .defaultSize(width: 1180, height: 780)
@@ -34,7 +39,13 @@ struct DailyArchApp: App {
         // App 不在前台时，系统会不定期叫醒它去看有没有新内容（什么时候叫由系统决定）。
         .backgroundTask(.appRefresh(Notifier.refreshTaskID)) { await BackgroundRefresh.run() }
         .onChange(of: scenePhase) {
-            if scenePhase == .background { BackgroundRefresh.schedule() }
+            if scenePhase == .background {
+                BackgroundRefresh.schedule()
+                // 模型占三四百 MB，留在后台容易让整个 App 被系统清掉
+                model.speaker.releaseMemory()
+            } else if scenePhase == .active {
+                model.speaker.warmUp()
+            }
         }
         #endif
     }

@@ -28,6 +28,7 @@ final class OnboardingFlowTests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchEnvironment["DA_RESET"] = "1"
+        app.launchEnvironment["DA_MUTE"] = "1" // 朗读照常跑，只是不出声
         app.launch()
 
         // 引导页：口令输错有提示，输对了进入恢复码页
@@ -101,7 +102,7 @@ final class OnboardingFlowTests: XCTestCase {
         // 朗读和读完了
         app.buttons["朗读全文"].tap()
         XCTAssertTrue(app.buttons["停止朗读"].waitForExistence(timeout: 5))
-        sleep(2)
+        sleep(6) // 模型在模拟器上合成第一句要两三秒，等它读起来，截图里能看到正在读的词
         shot("ui-3e-speaking")
         app.buttons["停止朗读"].tap()
         XCTAssertTrue(app.buttons["朗读全文"].waitForExistence(timeout: 5))
@@ -144,6 +145,7 @@ final class OnboardingFlowTests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchEnvironment["DA_RESET"] = "1"
+        app.launchEnvironment["DA_MUTE"] = "1" // 朗读照常跑，只是不出声
         app.launchEnvironment["DA_AUTOSETUP_URL"] = env["DA_URL"] ?? "http://127.0.0.1:8080"
         app.launchEnvironment["DA_AUTOSETUP_CODE"] = code
         app.launch()
@@ -298,6 +300,7 @@ final class OnboardingFlowTests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchEnvironment["DA_RESET"] = "1"
+        app.launchEnvironment["DA_MUTE"] = "1" // 朗读照常跑，只是不出声
         app.launchEnvironment["DA_AUTOSETUP_URL"] = env["DA_URL"] ?? "http://127.0.0.1:8080"
         app.launchEnvironment["DA_AUTOSETUP_CODE"] = code
         app.launchEnvironment["DA_NOTIFY_ALWAYS"] = "1"
@@ -344,6 +347,7 @@ final class OnboardingFlowTests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchEnvironment["DA_RESET"] = "1"
+        app.launchEnvironment["DA_MUTE"] = "1" // 朗读照常跑，只是不出声
         app.launchEnvironment["DA_AUTOSETUP_URL"] = env["DA_URL"] ?? "http://127.0.0.1:8080"
         app.launchEnvironment["DA_AUTOSETUP_CODE"] = code
         app.launch()
@@ -398,6 +402,7 @@ final class OnboardingFlowTests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchEnvironment["DA_RESET"] = "1"
+        app.launchEnvironment["DA_MUTE"] = "1" // 朗读照常跑，只是不出声
         app.launchEnvironment["DA_AUTOSETUP_URL"] = env["DA_URL"] ?? "http://127.0.0.1:8080"
         app.launchEnvironment["DA_AUTOSETUP_CODE"] = code
         app.launchEnvironment["DA_SECTION"] = "scenes"
@@ -430,6 +435,7 @@ final class OnboardingFlowTests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchEnvironment["DA_RESET"] = "1"
+        app.launchEnvironment["DA_MUTE"] = "1" // 朗读照常跑，只是不出声
         app.launchEnvironment["DA_AUTOSETUP_URL"] = env["DA_URL"] ?? "http://127.0.0.1:8080"
         app.launchEnvironment["DA_AUTOSETUP_CODE"] = code
         app.launchEnvironment["DA_SECTION"] = "me"
@@ -444,6 +450,48 @@ final class OnboardingFlowTests: XCTestCase {
         XCTAssertLessThanOrEqual(signOut.frame.maxY, nav.frame.minY, "the sign-out button rests above the bottom nav")
     }
 
+    /// 在设置里换朗读音色：先试听（等它自己读完），再选一个英音的，设置页上要跟着变。
+    func testChooseVoice() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let code = env["DA_REG_CODE"], !code.isEmpty else { throw XCTSkip("DA_REG_CODE is not set") }
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchEnvironment["DA_RESET"] = "1"
+        app.launchEnvironment["DA_MUTE"] = "1" // 朗读照常跑，只是不出声
+        app.launchEnvironment["DA_AUTOSETUP_URL"] = env["DA_URL"] ?? "http://127.0.0.1:8080"
+        app.launchEnvironment["DA_AUTOSETUP_CODE"] = code
+        app.launchEnvironment["DA_SECTION"] = "me"
+        app.launch()
+        XCTAssertTrue(app.buttons["我的"].waitForExistence(timeout: 20))
+        let row = app.buttons["朗读音色"]
+        scroll(to: row)
+        // 上一次跑测试可能已经把音色换掉了：这次换成另一个
+        let target = row.label.contains("Emma")
+            ? (id: "voice-af_heart", label: "Heart · 美音女声") : (id: "voice-bf_emma", label: "Emma · 英音女声")
+        row.tap()
+
+        let preview = app.buttons["preview-af_bella"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertEqual(preview.label, "试听 Bella")
+        preview.tap()
+        let playing = NSPredicate(format: "label == %@", "停止试听")
+        expectation(for: playing, evaluatedWith: preview)
+        waitForExpectations(timeout: 5)
+        shot("voice-sheet")
+        // 没人去点停止：一句话读完，按钮自己变回来。说明声音确实合成出来并且播完了。
+        let idle = NSPredicate(format: "label == %@", "试听 Bella")
+        expectation(for: idle, evaluatedWith: preview)
+        waitForExpectations(timeout: 30)
+
+        let choice = app.buttons[target.id]
+        scroll(to: choice)
+        choice.tap()
+        app.buttons["关闭"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.label.contains(target.label), row.label)
+        shot("voice-chosen")
+    }
+
     /// 更换服务器地址。DA_ALT_URL 是同一个服务端的另一个地址（比如这台电脑的局域网地址），换过去应该成功；
     /// DA_OTHER_URL 是另一个不认识这台设备的服务端，应该被拒绝并保持原样。没设 DA_ALT_URL 时跳过。
     func testChangeServer() throws {
@@ -454,6 +502,7 @@ final class OnboardingFlowTests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchEnvironment["DA_RESET"] = "1"
+        app.launchEnvironment["DA_MUTE"] = "1" // 朗读照常跑，只是不出声
         app.launchEnvironment["DA_AUTOSETUP_URL"] = env["DA_URL"] ?? "http://127.0.0.1:8080"
         app.launchEnvironment["DA_AUTOSETUP_CODE"] = code
         app.launchEnvironment["DA_SECTION"] = "me"
