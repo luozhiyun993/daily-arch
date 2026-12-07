@@ -36,6 +36,9 @@ type Limits struct {
 
 	AIPerDay    int // 每用户每天向 AI 提问的次数
 	AIPerMinute int // 每用户每分钟向 AI 提问的次数
+	// 选中文字时的翻译，和提问分开算
+	AITranslatePerDay    int
+	AITranslatePerMinute int
 }
 
 // AI 是「划词提问」用的对话接口，OpenAI 兼容格式，默认接 DeepSeek。
@@ -72,6 +75,9 @@ func DefaultLimits() Limits {
 		LinkCodeTTL:       10 * time.Minute,
 		AIPerDay:          200,
 		AIPerMinute:       20,
+
+		AITranslatePerDay:    1000,
+		AITranslatePerMinute: 60,
 	}
 }
 
@@ -147,6 +153,8 @@ func Load() (Config, error) {
 	l.MaxPersonalItems = envInt("DA_MAX_PERSONAL_ITEMS", l.MaxPersonalItems, &errs)
 	l.AIPerDay = envInt("DA_AI_PER_DAY", l.AIPerDay, &errs)
 	l.AIPerMinute = envInt("DA_AI_PER_MIN", l.AIPerMinute, &errs)
+	l.AITranslatePerDay = envInt("DA_AI_TRANSLATE_PER_DAY", l.AITranslatePerDay, &errs)
+	l.AITranslatePerMinute = envInt("DA_AI_TRANSLATE_PER_MIN", l.AITranslatePerMinute, &errs)
 	c.AI.MaxTokens = envInt("DA_AI_MAX_TOKENS", 1500, &errs)
 	switch c.AI.Thinking {
 	case "enabled", "disabled", "omit":

@@ -37,6 +37,7 @@ type Server struct {
 	sessionRL  *ratelimit.Limiter // 每个 IP 换会话令牌的次数
 	linkFailRL *ratelimit.Limiter // 每个 IP 输错关联码 / 恢复码的次数
 	aiRL       *ratelimit.Limiter // 每个用户每分钟向 AI 提问的次数
+	trRL       *ratelimit.Limiter // 每个用户每分钟翻译的次数
 
 	ai *llm.Client // 没配密钥时为 nil
 }
@@ -55,6 +56,7 @@ func New(cfg config.Config, st *store.Store, log *slog.Logger) *Server {
 	return &Server{
 		cfg: cfg, st: st, log: log, now: time.Now, ai: ai,
 		aiRL:       ratelimit.New(l.AIPerMinute, time.Minute),
+		trRL:       ratelimit.New(l.AITranslatePerMinute, time.Minute),
 		ipRL:       ratelimit.New(l.IPRatePerMinute, time.Minute),
 		tokenRL:    ratelimit.New(l.RatePerMinute, time.Minute),
 		registerRL: ratelimit.New(l.RegisterPerHour, time.Hour),
@@ -92,6 +94,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /v1/scenes/{id}", s.client(s.scene))
 	mux.Handle("GET /v1/ai", s.client(s.aiStatus))
 	mux.Handle("POST /v1/ai/ask", s.client(s.aiAsk))
+	mux.Handle("POST /v1/ai/translate", s.client(s.aiTranslate))
 
 	// 写入接口：访问令牌
 	mux.Handle("POST /v1/push/brief", s.agent(func(w http.ResponseWriter, r *http.Request, t store.APIToken) {

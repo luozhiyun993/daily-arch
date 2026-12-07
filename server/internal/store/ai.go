@@ -17,11 +17,25 @@ func (s *Store) UseAI(ctx context.Context, userID, day string, limit int) (int, 
 	return used, err
 }
 
-// AIUsed 返回用户在某一天已经提问的次数。
-func (s *Store) AIUsed(ctx context.Context, userID, day string) (int, error) {
+// UseAITranslation 给用户在某一天的翻译次数加一，规则和 UseAI 一样，只是另一个计数。
+func (s *Store) UseAITranslation(ctx context.Context, userID, day string, limit int) (int, error) {
 	var used int
 	err := s.Pool.QueryRow(ctx,
-		`select coalesce((select requests from ai_usage where user_id = $1 and day = $2::date), 0)`,
-		userID, day).Scan(&used)
+		`insert into ai_usage as u (user_id, day, translations) values ($1, $2::date, 1)
+		 on conflict (user_id, day) do update set translations = u.translations + 1
+		 where $3 <= 0 or u.translations < $3
+		 returning translations`, userID, day, limit).Scan(&used)
+	if notFound(err) == ErrNotFound {
+		return 0, ErrQuota
+	}
 	return used, err
+}
+
+// AIUsed 返回用户在某一天已经提问和翻译的次数。
+func (s *Store) AIUsed(ctx context.Context, userID, day string) (requests, translations int, err error) {
+	err = s.Pool.QueryRow(ctx,
+		`select coalesce(sum(requests), 0), coalesce(sum(translations), 0)
+		 from ai_usage where user_id = $1 and day = $2::date`,
+		userID, day).Scan(&requests, &translations)
+	return requests, translations, err
 }

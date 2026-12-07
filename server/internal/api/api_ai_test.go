@@ -309,3 +309,82 @@ func TestSyncAsks(t *testing.T) {
 		t.Fatalf("issues: %v", issues)
 	}
 }
+
+func TestAITranslate(t *testing.T) {
+	ai := newFakeAI(t)
+	ai.deltas = []string{" 在 1583 年", "12 月 28 日傍晚 "}
+	e := newEnv(t, func(c *config.Config) {
+		ai.use(c)
+		c.Limits.AITranslatePerDay = 2
+		c.Limits.AIPerDay = 1
+	})
+	a := e.register("phone")
+	body := map[string]any{
+		"text":    "On the evening of December 28, 1583",
+		"context": "On the evening of December 28, 1583, the British ship set sail.",
+		"title":   "A voyage",
+	}
+	out := e.want(200, "POST", "/v1/ai/translate", a.session, body)
+	if out["zh"] != "在 1583 年12 月 28 日傍晚" {
+		t.Fatalf("zh: %q", out["zh"])
+	}
+	// 发给上游的：翻译的提示词，上下文和要翻的内容分开放
+	ai.mu.Lock()
+	msgs := ai.last["messages"].([]any)
+	system := msgs[0].(map[string]any)["content"].(string)
+	user := msgs[1].(map[string]any)["content"].(string)
+	ai.mu.Unlock()
+	if len(msgs) != 2 || !strings.Contains(system, "翻译") || strings.Contains(system, "英语老师") {
+		t.Fatalf("system prompt: %q", system)
+	}
+	if !strings.Contains(user, "要翻译的内容：\n<<<\nOn the evening of December 28, 1583\n>>>") ||
+		!strings.Contains(user, "the British ship set sail") || !strings.Contains(user, "A voyage") {
+		t.Fatalf("user message: %q", user)
+	}
+
+	// 翻译和提问各算各的额度
+	status := e.want(200, "GET", "/v1/ai", a.session, nil)
+	tr := status["translate"].(map[string]any)
+	if status["used"].(float64) != 0 || tr["used"].(float64) != 1 || tr["limit"].(float64) != 2 || tr["remaining"].(float64) != 1 {
+		t.Fatalf("status: %v", status)
+	}
+	e.want(200, "POST", "/v1/ai/translate", a.session, map[string]any{"text": "set sail"})
+	e.wantErr(429, "ai_quota_exceeded", "POST", "/v1/ai/translate", a.session, map[string]any{"text": "set sail"})
+	if code, _, done, _, _ := e.ask(a.session, question("why?")); code != 200 || !done {
+		t.Fatalf("asking after the translation quota ran out: %d", code)
+	}
+
+	// 别的用户不受影响
+	b := e.register("other")
+	e.want(200, "POST", "/v1/ai/translate", b.session, map[string]any{"text": "set sail"})
+}
+
+func TestAITranslateErrors(t *testing.T) {
+	off := newEnv(t, nil)
+	x := off.register("phone")
+	off.wantErr(503, "ai_disabled", "POST", "/v1/ai/translate", x.session, map[string]any{"text": "hi"})
+
+	ai := newFakeAI(t)
+	e := newEnv(t, func(c *config.Config) {
+		ai.use(c)
+		c.Limits.AITranslatePerMinute = 3
+	})
+	a := e.register("phone")
+	e.wantErr(401, "invalid_session", "POST", "/v1/ai/translate", "", map[string]any{"text": "hi"})
+	e.wantErr(400, "validation_failed", "POST", "/v1/ai/translate", a.session, map[string]any{"text": "  "})
+	e.wantErr(400, "validation_failed", "POST", "/v1/ai/translate", a.session, map[string]any{"text": strings.Repeat("a", 2001)})
+	e.wantErr(400, "validation_failed", "POST", "/v1/ai/translate", a.session, map[string]any{"text": "hi", "extra": 1})
+	if ai.calls != 0 {
+		t.Fatalf("invalid requests reached the upstream: %d", ai.calls)
+	}
+
+	ai.status = 402
+	e.wantErr(502, "ai_no_balance", "POST", "/v1/ai/translate", a.session, map[string]any{"text": "hi"})
+	ai.status = 0
+	ai.cut = true
+	e.wantErr(502, "ai_interrupted", "POST", "/v1/ai/translate", a.session, map[string]any{"text": "hi"})
+	ai.cut = false
+	ai.deltas = []string{"  "}
+	e.wantErr(502, "ai_unavailable", "POST", "/v1/ai/translate", a.session, map[string]any{"text": "hi"})
+	e.wantErr(429, "rate_limited", "POST", "/v1/ai/translate", a.session, map[string]any{"text": "hi"})
+}

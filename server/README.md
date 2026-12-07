@@ -121,6 +121,8 @@ docker compose exec -T server dailyarch import-dict - < ecdict.csv   # 导入词
 | `DA_AI_MAX_TOKENS` | `1500` | 一次回答的长度上限 |
 | `DA_AI_PER_DAY` | `200` | 每用户每天能问的次数 |
 | `DA_AI_PER_MIN` | `20` | 每用户每分钟能问的次数 |
+| `DA_AI_TRANSLATE_PER_DAY` | `1000` | 每用户每天能翻译的次数（选中文字时的翻译，和提问分开算） |
+| `DA_AI_TRANSLATE_PER_MIN` | `60` | 每用户每分钟能翻译的次数 |
 
 `DA_REGISTER_PER_HOUR` 和 `DA_AI_API_KEY`、`DA_AI_BASE_URL`、`DA_AI_MODEL`、`DA_AI_THINKING`、`DA_AI_PER_DAY` 可以在 `.env` 里设。其余的限流和配额变量没有写进 `docker-compose.yml`，要改的话在 `server` 的 `environment` 里加一行。
 
@@ -198,7 +200,8 @@ cp -p /usr/local/bin/dailyarch /usr/local/bin/dailyarch.prev
 
 读文章时划出一个词、一句话或一段短语，直接问 AI。密钥只在服务端，App 把问题交给服务端，服务端加上提示词转给 DeepSeek，再把回答一段一段传回去。
 
-- `GET /v1/ai`：这个功能开没开、今天问了几次、还能问几次。
+- `GET /v1/ai`：这个功能开没开、今天问了几次、还能问几次。`translate` 字段里是翻译的次数和上限。
+- `POST /v1/ai/translate`：App 里选中一句话或一段短语、内容又没有自带中文时用。请求体是 `{text, context, title}`，`text` 是选中的内容，`context` 是它所在的句子或段落（只用来帮 AI 理解）。返回 `{"zh": "译文"}`，不是流式的。它有自己的每日次数（`ai_usage.translations`），不占提问的额度；错误码和提问相同，另有 `ai_interrupted`（上游说到一半断了，502）。提示词在 `aiTranslatePrompt`。
 - `POST /v1/ai/ask`：请求体是 `{quote, context, title, level, messages}`。`quote` 是划出的内容，`context` 是所在的段落，`messages` 是这条提问到目前为止的问答（`user` 和 `assistant` 交替，以 `user` 开头和结尾，最多 40 条）。成功时响应是 `text/event-stream`：若干条 `data: {"delta":"…"}`，最后一条 `data: {"done":true}`；回答到一半上游出错则是 `data: {"error":{…}}`。App 断开连接时，对上游的请求也跟着取消。
 - 错误码：`ai_disabled`（没配密钥，503）、`ai_quota_exceeded`（今天的次数用完，429）、`rate_limited`（问得太快，429）、`ai_bad_key`（密钥不对，502）、`ai_no_balance`（账户余额不足，502）、`ai_busy`（上游限流，503）、`ai_unavailable`（上游其他错误，502）。
 - 次数按服务端时区的自然日算，记在 `ai_usage` 表里。上游拒绝的那次也算一次。
