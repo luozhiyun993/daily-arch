@@ -33,7 +33,22 @@ type Limits struct {
 
 	SessionTTL  time.Duration
 	LinkCodeTTL time.Duration
+
+	AIPerDay    int // 每用户每天向 AI 提问的次数
+	AIPerMinute int // 每用户每分钟向 AI 提问的次数
 }
+
+// AI 是「划词提问」用的对话接口，OpenAI 兼容格式，默认接 DeepSeek。
+type AI struct {
+	BaseURL   string
+	APIKey    string // 为空时提问功能关闭
+	Model     string
+	Thinking  string // enabled / disabled 原样传给上游；omit 表示不带这个参数
+	MaxTokens int    // 一次回答的上限
+}
+
+// Enabled 表示配了密钥，可以提问。
+func (a AI) Enabled() bool { return a.APIKey != "" }
 
 // DefaultLimits 返回设计文档里的初始值。
 func DefaultLimits() Limits {
@@ -55,6 +70,8 @@ func DefaultLimits() Limits {
 		ArticleMaxChars:   20000,
 		SessionTTL:        24 * time.Hour,
 		LinkCodeTTL:       10 * time.Minute,
+		AIPerDay:          200,
+		AIPerMinute:       20,
 	}
 }
 
@@ -83,6 +100,7 @@ type Config struct {
 	// 两个都设了就直接提供 HTTPS（证书文件由外部工具签发和续期），都不设是明文 HTTP。
 	TLSCertFile, TLSKeyFile string
 	Limits                  Limits
+	AI                      AI
 }
 
 // Load 读取环境变量。
@@ -95,6 +113,12 @@ func Load() (Config, error) {
 		TLSCertFile:      os.Getenv("DA_TLS_CERT"),
 		TLSKeyFile:       os.Getenv("DA_TLS_KEY"),
 		Limits:           DefaultLimits(),
+		AI: AI{
+			BaseURL:  envStr("DA_AI_BASE_URL", "https://api.deepseek.com"),
+			APIKey:   os.Getenv("DA_AI_API_KEY"),
+			Model:    envStr("DA_AI_MODEL", "deepseek-flash"),
+			Thinking: envStr("DA_AI_THINKING", "disabled"),
+		},
 	}
 	if c.DatabaseURL == "" {
 		return c, errors.New("DA_DATABASE_URL is required")
@@ -121,6 +145,14 @@ func Load() (Config, error) {
 	l.QuotaScene = envInt("DA_QUOTA_SCENE", l.QuotaScene, &errs)
 	l.MaxTokensPerUser = envInt("DA_MAX_TOKENS", l.MaxTokensPerUser, &errs)
 	l.MaxPersonalItems = envInt("DA_MAX_PERSONAL_ITEMS", l.MaxPersonalItems, &errs)
+	l.AIPerDay = envInt("DA_AI_PER_DAY", l.AIPerDay, &errs)
+	l.AIPerMinute = envInt("DA_AI_PER_MIN", l.AIPerMinute, &errs)
+	c.AI.MaxTokens = envInt("DA_AI_MAX_TOKENS", 1500, &errs)
+	switch c.AI.Thinking {
+	case "enabled", "disabled", "omit":
+	default:
+		errs = append(errs, fmt.Errorf("DA_AI_THINKING: %q is not enabled, disabled or omit", c.AI.Thinking))
+	}
 	return c, errors.Join(errs...)
 }
 

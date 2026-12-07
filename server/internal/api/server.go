@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"dailyarch/internal/config"
+	"dailyarch/internal/llm"
 	"dailyarch/internal/ratelimit"
 	"dailyarch/internal/secret"
 	"dailyarch/internal/store"
@@ -35,13 +36,25 @@ type Server struct {
 	registerRL *ratelimit.Limiter // 每个 IP 的注册尝试
 	sessionRL  *ratelimit.Limiter // 每个 IP 换会话令牌的次数
 	linkFailRL *ratelimit.Limiter // 每个 IP 输错关联码 / 恢复码的次数
+	aiRL       *ratelimit.Limiter // 每个用户每分钟向 AI 提问的次数
+
+	ai *llm.Client // 没配密钥时为 nil
 }
 
 // New 创建接口层。
 func New(cfg config.Config, st *store.Store, log *slog.Logger) *Server {
 	l := cfg.Limits
+	var ai *llm.Client
+	if cfg.AI.Enabled() {
+		thinking := cfg.AI.Thinking
+		if thinking == "omit" {
+			thinking = ""
+		}
+		ai = llm.New(cfg.AI.BaseURL, cfg.AI.APIKey, cfg.AI.Model, cfg.AI.MaxTokens, thinking)
+	}
 	return &Server{
-		cfg: cfg, st: st, log: log, now: time.Now,
+		cfg: cfg, st: st, log: log, now: time.Now, ai: ai,
+		aiRL:       ratelimit.New(l.AIPerMinute, time.Minute),
 		ipRL:       ratelimit.New(l.IPRatePerMinute, time.Minute),
 		tokenRL:    ratelimit.New(l.RatePerMinute, time.Minute),
 		registerRL: ratelimit.New(l.RegisterPerHour, time.Hour),
@@ -77,6 +90,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/sync", s.client(s.sync))
 	mux.Handle("GET /v1/tracks", s.client(s.tracks))
 	mux.Handle("GET /v1/scenes/{id}", s.client(s.scene))
+	mux.Handle("GET /v1/ai", s.client(s.aiStatus))
+	mux.Handle("POST /v1/ai/ask", s.client(s.aiAsk))
 
 	// 写入接口：访问令牌
 	mux.Handle("POST /v1/push/brief", s.agent(func(w http.ResponseWriter, r *http.Request, t store.APIToken) {
@@ -119,6 +134,9 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	w.wrote = true
 	return w.ResponseWriter.Write(b)
 }
+
+// Unwrap 让 http.ResponseController 能找到底下真正的连接（流式输出要用它刷新和延长写超时）。
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // wrap 是最外层：兜住 panic、按 IP 限流、记请求日志。日志里只有路径，没有任何凭证。
 func (s *Server) wrap(next http.Handler) http.Handler {

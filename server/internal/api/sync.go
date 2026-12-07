@@ -17,11 +17,13 @@ const (
 	syncMaxBody     = 1 << 20 // 一次同步的请求体上限
 	syncMaxChanges  = 500     // 一次最多带多少条改动
 	syncMaxDataSize = 16 << 10
-	syncPageSize    = 500
+	// 提问串里有 AI 的回答，比别的记录长
+	syncMaxAskSize = 64 << 10
+	syncPageSize   = 500
 )
 
 var (
-	syncKinds = map[string]bool{"item": true, "log": true, "progress": true, "activity": true}
+	syncKinds = map[string]bool{"item": true, "log": true, "progress": true, "activity": true, "ask": true}
 	syncIDRe  = regexp.MustCompile(`^[A-Za-z0-9._:#\-]{1,200}$`)
 )
 
@@ -77,15 +79,19 @@ func (s *Server) sync(w http.ResponseWriter, r *http.Request, c clientAuth) {
 	changes := make([]store.SyncRecord, 0, len(in.Changes))
 	for i, ch := range in.Changes {
 		path := "changes[" + itoa(i) + "]."
+		maxSize := syncMaxDataSize
+		if ch.Kind == "ask" {
+			maxSize = syncMaxAskSize
+		}
 		switch {
 		case !syncKinds[ch.Kind]:
-			issues = append(issues, Issue{path + "kind", "invalid: use item, log, progress or activity"})
+			issues = append(issues, Issue{path + "kind", "invalid: use item, log, progress, activity or ask"})
 		case !syncIDRe.MatchString(ch.ID):
 			issues = append(issues, Issue{path + "id", "invalid"})
 		case ch.UpdatedAt.IsZero():
 			issues = append(issues, Issue{path + "updated_at", "required"})
-		case len(ch.Data) > syncMaxDataSize:
-			issues = append(issues, Issue{path + "data", "too_long: max " + itoa(syncMaxDataSize>>10) + " KB"})
+		case len(ch.Data) > maxSize:
+			issues = append(issues, Issue{path + "data", "too_long: max " + itoa(maxSize>>10) + " KB"})
 		case len(ch.Data) == 0 || ch.Data[0] != '{':
 			issues = append(issues, Issue{path + "data", "invalid: must be an object"})
 		default:

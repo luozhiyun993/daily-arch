@@ -33,6 +33,12 @@ services:
       DA_WRITES_ENABLED: ${DA_WRITES_ENABLED:-true}
       DA_TRUST_PROXY: ${DA_TRUST_PROXY:-false}
       DA_REGISTER_PER_HOUR: ${DA_REGISTER_PER_HOUR:-5}
+      # 划词提问。没填 DA_AI_API_KEY 时这个功能是关着的，其余不受影响。
+      DA_AI_API_KEY: ${DA_AI_API_KEY:-}
+      DA_AI_BASE_URL: ${DA_AI_BASE_URL:-https://api.deepseek.com}
+      DA_AI_MODEL: ${DA_AI_MODEL:-deepseek-flash}
+      DA_AI_THINKING: ${DA_AI_THINKING:-disabled}
+      DA_AI_PER_DAY: ${DA_AI_PER_DAY:-200}
     ports:
       # 默认只在本机可访问。要让同一 Wi-Fi 下的手机连上，把 DA_BIND 设成 0.0.0.0。
       - "${DA_BIND:-127.0.0.1}:${DA_PORT:-8080}:8080"

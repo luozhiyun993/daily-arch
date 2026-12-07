@@ -108,9 +108,16 @@ docker compose exec -T server dailyarch import-dict - < ecdict.csv   # 导入词
 | `DA_QUOTA_BRIEF` / `DA_QUOTA_ARTICLE` / `DA_QUOTA_SCENE` | `20` / `20` / `5` | 每用户每天新建的条数 |
 | `DA_MAX_TOKENS` | `5` | 每用户的访问令牌数 |
 | `DA_MAX_PERSONAL_ITEMS` | `2000` | 每用户的个人内容条数 |
-| `DA_MAX_SYNC_RECORDS` | `200000` | 每用户的学习数据条数（记忆本条目、复习记录、进度、足迹加起来）。超过后同步返回 `507 storage_full` |
+| `DA_MAX_SYNC_RECORDS` | `200000` | 每用户的学习数据条数（记忆本条目、复习记录、进度、足迹、提问加起来）。超过后同步返回 `507 storage_full` |
+| `DA_AI_API_KEY` | 空 | 划词提问用的密钥。为空时这个功能关闭（`/v1/ai/ask` 返回 `503 ai_disabled`） |
+| `DA_AI_BASE_URL` | `https://api.deepseek.com` | AI 服务的地址。任何兼容 OpenAI `/chat/completions` 的服务都行 |
+| `DA_AI_MODEL` | `deepseek-flash` | 模型名 |
+| `DA_AI_THINKING` | `disabled` | `disabled` / `enabled` 会在请求里带上 `thinking` 参数；`omit` 不带（换成不认识这个参数的服务时用） |
+| `DA_AI_MAX_TOKENS` | `1500` | 一次回答的长度上限 |
+| `DA_AI_PER_DAY` | `200` | 每用户每天能问的次数 |
+| `DA_AI_PER_MIN` | `20` | 每用户每分钟能问的次数 |
 
-`DA_REGISTER_PER_HOUR` 可以在 `.env` 里设。其余的限流和配额变量没有写进 `docker-compose.yml`，要改的话在 `server` 的 `environment` 里加一行。
+`DA_REGISTER_PER_HOUR` 和 `DA_AI_API_KEY`、`DA_AI_BASE_URL`、`DA_AI_MODEL`、`DA_AI_THINKING`、`DA_AI_PER_DAY` 可以在 `.env` 里设。其余的限流和配额变量没有写进 `docker-compose.yml`，要改的话在 `server` 的 `environment` 里加一行。
 
 本地开发跑界面测试时每次都会新建用户，5 次一小时不够用，可以在 `.env` 里把 `DA_REGISTER_PER_HOUR` 调大。放到公网之前记得去掉。
 
@@ -156,9 +163,24 @@ curl https://SERVER_IP:8444/healthz
 
 ## 学习数据同步
 
-记忆本条目、复习记录、学习进度、足迹都由 App 在本机保存，通过 `/v1/sync` 在同一个用户的设备之间同步。服务端不理解这些数据的内容，只按「用户 + 类型 + id」存一份 JSON，冲突时留下 `updated_at` 较新的那份（时间晚于服务器当前时间的按当前时间算）。删除是打一个标记，这样别的设备也能知道。
+记忆本条目、复习记录、学习进度、足迹、提问（连同 AI 的回答）都由 App 在本机保存，通过 `/v1/sync` 在同一个用户的设备之间同步。服务端不理解这些数据的内容，只按「用户 + 类型 + id」存一份 JSON，冲突时留下 `updated_at` 较新的那份（时间晚于服务器当前时间的按当前时间算）。删除是打一个标记，这样别的设备也能知道。
 
 每个用户的数据互相隔离；`DA_WRITES_ENABLED=false` 时同步的写入也会被拒绝（`503 writes_disabled`），只读的拉取不受影响。
+
+单条记录上限 16 KB，提问（`kind` 为 `ask`）是 64 KB。旧版服务端不认识 `ask`，收到会把整批同步拒掉（`400`）；App 遇到这种情况会先把提问串留在本机、别的照常同步，等服务端更新后再补传。所以新版 App 连着旧版服务端不会坏，只是提问用不了。
+
+## 划词提问
+
+读文章时划出一个词、一句话或一段短语，直接问 AI。密钥只在服务端，App 把问题交给服务端，服务端加上提示词转给 DeepSeek，再把回答一段一段传回去。
+
+- `GET /v1/ai`：这个功能开没开、今天问了几次、还能问几次。
+- `POST /v1/ai/ask`：请求体是 `{quote, context, title, level, messages}`。`quote` 是划出的内容，`context` 是所在的段落，`messages` 是这条提问到目前为止的问答（`user` 和 `assistant` 交替，以 `user` 开头和结尾，最多 40 条）。成功时响应是 `text/event-stream`：若干条 `data: {"delta":"…"}`，最后一条 `data: {"done":true}`；回答到一半上游出错则是 `data: {"error":{…}}`。App 断开连接时，对上游的请求也跟着取消。
+- 错误码：`ai_disabled`（没配密钥，503）、`ai_quota_exceeded`（今天的次数用完，429）、`rate_limited`（问得太快，429）、`ai_bad_key`（密钥不对，502）、`ai_no_balance`（账户余额不足，502）、`ai_busy`（上游限流，503）、`ai_unavailable`（上游其他错误，502）。
+- 次数按服务端时区的自然日算，记在 `ai_usage` 表里。上游拒绝的那次也算一次。
+- 服务端不保存问答内容。问答由 App 当作学习数据同步（上一节）。
+- 提示词在 `internal/api/ai.go` 的 `aiSystemPrompt`：用中文回答、结合所在的段落、按用户的等级控制难度、不要寒暄。
+
+模型名和 `thinking` 参数是按 2026-12 的 DeepSeek 文档写的。**还没有对着真实的 DeepSeek 调用过**，测试用的都是本地的假上游；第一次填上密钥后先问一句看看。
 
 ## 开发
 
@@ -182,7 +204,8 @@ DA_DATABASE_URL="$DA_TEST_DATABASE_URL" DA_REGISTRATION_CODE=dev go run ./cmd/da
 
 ```
 cmd/dailyarch/        入口和管理命令
-internal/api/         HTTP 接口：路由、认证、校验、推送、读取、词典、同步
+internal/api/         HTTP 接口：路由、认证、校验、推送、读取、词典、同步、提问
+internal/llm/         调 AI 服务的流式接口（OpenAI 兼容）
 internal/store/       数据访问和迁移
 internal/dict/        查词时的词形还原
 internal/config/      环境变量
