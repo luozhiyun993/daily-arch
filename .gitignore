@@ -9,3 +9,6 @@ DerivedData/
 # 本机朗读用的模型和运行库，几百 MB，用 app/scripts/fetch-kokoro.sh 下载
 /app/KokoroAssets/
 /app/KokoroKit/Vendor/
+# 按 app/README 构建正式版时的输出目录
+/app/build/
+/app/build-ios/

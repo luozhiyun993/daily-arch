@@ -41,6 +41,11 @@ curl -sS -X POST $U/v1/push/brief -H 'Authorization: Bearer da_...' \
 
 # 5. 读回今天的内容
 curl -sS $U/v1/daily -H 'Authorization: Bearer dasess_...'
+
+# 6. 就一句话向 AI 提问（要先配 DA_AI_API_KEY，见「划词提问」）。-N 让回答一段一段地打出来
+curl -sSN -X POST $U/v1/ai/ask -H 'Authorization: Bearer dasess_...' \
+  -H 'Content-Type: application/json' \
+  -d '{"quote":"which is why retries are safe","context":"An idempotent write has the same effect no matter how many times it is sent, which is why retries are safe.","level":"B1","messages":[{"role":"user","content":"这句话的结构是怎样的？"}]}'
 ```
 
 三种凭证看前缀就能分清：`dadev_` 是设备凭证（长期，存在设备钥匙串里），`dasess_` 是会话令牌（App 调接口用），`da_` 是访问令牌（Agent 推内容用）。库里只存它们的哈希。
@@ -155,9 +160,29 @@ curl https://SERVER_IP:8444/healthz
 
 防火墙只需要放行两个 TCP 端口：服务端口（例子里是 8444）和 80。数据库不对外。
 
+**有域名时：放在 Caddy 后面**（现在线上就是这样）。服务只监听本机，HTTPS 和证书交给 Caddy，上面签 IP 证书、定时续期的那一套就不需要了：
+
+```bash
+# /etc/dailyarch/env：监听本机的一个端口，不设 DA_TLS_CERT / DA_TLS_KEY
+DA_LISTEN=127.0.0.1:18444
+DA_TRUST_PROXY=true     # 按 Caddy 传来的 X-Forwarded-For 认客户端地址
+
+# /etc/caddy/Caddyfile
+arch.example.com {
+	reverse_proxy 127.0.0.1:18444
+}
+```
+
+`DA_TRUST_PROXY` 一定要设：不设的话，所有请求在服务端眼里都来自 `127.0.0.1`，按地址的限流（每分钟请求数、注册次数、关联码输错的锁定）就变成所有人共用一份。划词提问的流式回答经过 Caddy 不用额外配置。
+
 **搬数据**：`pg_dump --no-owner --no-privileges` 导出、在新机器上用 `dailyarch` 用户导入即可（从 17 导到 16 会报一行 `transaction_timeout` 不认识，可以忽略）。用户、设备凭证、词典都跟着走，所以 App 里不用重新关联，在「我的 → 服务器」里把地址改成新的就行。
 
-**更新**：重新编译，替换 `/usr/local/bin/dailyarch`，`systemctl restart dailyarch`。表结构的改动在启动时自动执行。
+**更新**：重新编译，替换 `/usr/local/bin/dailyarch`，`systemctl restart dailyarch`。表结构的改动在启动时自动执行。换之前留一份旧的可执行文件和数据库备份，回退时用得上：
+
+```bash
+runuser -u postgres -- pg_dump --exclude-table-data=dict_entries dailyarch | gzip > /var/lib/dailyarch/backup-$(date +%F).sql.gz
+cp -p /usr/local/bin/dailyarch /usr/local/bin/dailyarch.prev
+```
 
 **看状态**：`systemctl status dailyarch`、`journalctl -u dailyarch -f`、`journalctl -u dailyarch-cert`（续期记录）。
 
@@ -219,6 +244,6 @@ scripts/              推示例内容的脚本
 ## 还没做的
 
 - 超过 180 天的个人日读自动清理。记忆本现在只记下来源的 id 和标题，不依赖原文，所以清理不会弄坏记忆本，只是还没写。
-- HTTPS 反向代理（Caddy）。放到公网之前必须加。
+- 数据库没有定时备份。
 - 实战项目不支持 `publish_at`（定时发布），推上来立刻可见。
 - 限流的计数在进程内存里，重启后清零；只跑一个实例时够用。

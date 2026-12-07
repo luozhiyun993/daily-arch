@@ -2,7 +2,8 @@
 
 一套 SwiftUI 代码，同时跑在 iPhone 和 Mac 上，同一个用户在两边的数据互通。界面按设计文档 3.9 节的方案 E。
 
-- **每日**：一卒和日读，按日期翻看。正文里点词出浮窗（音标、发音、释义、加入复盘），长按选整句，可以朗读。
+- **每日**：一卒和日读，按日期翻看。正文里点词出浮窗（音标、发音、释义、加入复盘），长按选整句，按住再拖选一段短语。日读可以朗读全文，带进度条和上一句 / 下一句。
+- **划词提问**：选中的词、句、短语可以直接问 AI，问答像批注一样排在那一段下面，可以追问，两端同步。
 - **实战**：按栏目列出学习项目，每个项目分几节，每节由内容块组成（词汇、句型、对话、问答、短文、提纲、对比、图、代码、数字、说明、自查，共 12 种），带简单的遮挡练习。
 - **复盘**：记忆本（单词 / 句子 / 段落，可搜索、可手动添加）和按记忆曲线的复习。
 - **我的**：足迹（月历）、设备（关联新设备、重置恢复码）、Agent 接入（令牌、配额、推送记录）、设置（等级、朗读音色和语速、通知）。
@@ -48,6 +49,7 @@ cd app
 xcodebuild -project DailyArch.xcodeproj -scheme DailyArch -configuration Release \
   -destination 'platform=macOS' -derivedDataPath build \
   CODE_SIGN_IDENTITY="Apple Development" DEVELOPMENT_TEAM=<TEAM> CODE_SIGN_STYLE=Manual build
+osascript -e 'tell application id "dev.dailyarch.app" to quit'   # 正开着的话先退出
 ditto build/Build/Products/Release/DailyArch.app /Applications/DailyArch.app
 
 # iPhone：手机用线连上电脑并解锁。<设备 ID> 用 xcrun devicectl list devices 查
@@ -118,7 +120,7 @@ KokoroKit/             本机朗读（Swift 包）：英文转音素、跑 Kokor
 KokoroAssets/          模型、音色、发音词典，整个目录打进 App（不在 git 里，fetch-kokoro.sh 下载）
 scripts/               fetch-kokoro.sh（下载上面这些）、kokoro-extras/（生成补充词表）、package-mac.sh（打可以分发的 Mac 包）
 DailyArchKit/          不依赖界面的共享代码（Swift 包）：数据模型、接口调用、凭证存储、离线缓存、
-                       分词、记忆算法、学习数据的本地存储和同步
+                       分词、记忆算法、学习数据的本地存储和同步、朗读进度的换算（SpeechOutline）、日志（Log）
 DailyArchUITests/      界面自动化测试
 Config/                Info.plist（由 XcodeGen 生成）和各 target 的权限文件
 Tools/MakeIcon.swift   生成 App 图标
