@@ -92,7 +92,7 @@ cd app && scripts/package-mac.sh        # 得到 .build/package/DailyArch-<版�
 - **内存**。模型加载后占三四百 MB。iOS 上 App 退到后台时会放掉，回到前台再加载。
 - **退路**。模型没打进包或者加载失败时用系统自带的语音合成，「我的」页的说明里会写原因。
 
-用到的东西和来源：Kokoro-82M 模型和音色（Apache-2.0，ONNX 版来自 onnx-community）、misaki 的发音词典（Apache-2.0）、ONNX Runtime（MIT；微软官方的预编译包在开发环境里下载不到，用的是 sherpa-onnx 团队从官方源码编出来的静态库）。下载地址、固定的版本和校验值都在 `scripts/fetch-kokoro.sh` 和 `scripts/kokoro.sha256` 里。
+用到的东西和来源：Kokoro-82M 模型和音色（Apache-2.0，ONNX 版来自 onnx-community）、misaki 的发音词典（Apache-2.0）、ONNX Runtime（MIT；微软官方的预编译包在开发环境里下载不到，用的是 sherpa-onnx 团队从官方源码编出来的静态库）。下载地址、固定的版本和校验值都在 `scripts/fetch-kokoro.sh` 和 `scripts/kokoro.sha256` 里。这些东西的许可证原文和声明在 `DailyArch/Licenses/`，随 App 打包。
 
 ## 结构
 

@@ -1,0 +1,39 @@
+Daily Arch includes the following third-party components.
+
+Kokoro-82M (speech model and voices)
+  Copyright hexgrad. Licensed under the Apache License, Version 2.0.
+  https://huggingface.co/hexgrad/Kokoro-82M
+  The 8-bit quantised ONNX export comes from
+  https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped
+  The files are included unmodified. Licence text: Apache-2.0.txt
+
+misaki (English pronunciation dictionaries)
+  Copyright hexgrad. Licensed under the Apache License, Version 2.0.
+  https://github.com/hexgrad/misaki
+  The dictionaries us_gold, us_silver, gb_gold and gb_silver are included
+  unmodified. The text-to-phoneme code in this app is a Swift port of
+  misaki's en.py and is a modified work. Licence text: Apache-2.0.txt
+
+Supplementary pronunciation list (extra_us.json, extra_gb.json)
+  Generated for this app by running misaki with eSpeak NG
+  (https://github.com/espeak-ng/espeak-ng) over a word list, then corrected
+  by hand. eSpeak NG itself is not included in this app.
+
+ONNX Runtime
+  Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+  https://github.com/microsoft/onnxruntime
+  Static libraries built from the official sources by
+  https://github.com/csukuangfj/onnxruntime-libs
+  Licence text: ONNXRuntime-LICENSE.txt
+  Notices for the components ONNX Runtime itself includes:
+  ONNXRuntime-ThirdPartyNotices.txt
+
+JetBrains Mono
+  Copyright 2020 The JetBrains Mono Project Authors.
+  Licensed under the SIL Open Font License, Version 1.1.
+  Licence text: JetBrainsMono-OFL.txt
+
+Newsreader
+  Copyright 2020 The Newsreader Project Authors.
+  Licensed under the SIL Open Font License, Version 1.1.
+  Licence text: Newsreader-OFL.txt
