@@ -83,6 +83,7 @@ cd app && scripts/package-mac.sh        # 得到 .build/package/DailyArch-<版�
 1. **英文 → 音素**（`EnglishG2P.swift`、`Lexicon.swift`）。照着 Kokoro 配套的发音库 misaki 写的 Swift 版：查它的两本发音词典（每种口音约 18 万词），处理数字、金额、年份、缩写、复数和时态变形。和原版对比的测试见下面「测试」。
 2. **音素 → 声音**（`KokoroEngine.swift`）。用 ONNX Runtime 跑 8 位量化的模型（92 MB）。一段话按句子切开，一小段一小段地合成、边合成边播，所以点下去一两秒就出声。
 3. **高亮**。模型除了声音还给出每个音素的时长，据此算出每个词的起止时间，播到哪个词就高亮哪个词（`Speaker.swift`）。
+4. **进度和跳转**。阅读页朗读全文时有进度条、上一句、下一句。进度按字数算，句子的位置由 `DailyArchKit` 的 `SpeechOutline` 算（系统自带的分句）。跳转不是在已有的声音里挪位置，而是停掉当前的合成和播放，从目标那一句的开头重新合成（`Speaker.begin(at:)`），所以跳过去之后要等一两秒才出声，进度条和页面先跳过去。
 
 需要知道的几点：
 
@@ -101,11 +102,13 @@ project.yml            Xcode 工程的定义。工程文件由 XcodeGen 生成�
 DailyArch/             App 的界面代码
   DailyArchApp.swift     入口、登录状态、后台刷新
   Services.swift         学习数据在界面层的入口（LearningModel）
+  Asks.swift             划词提问的状态（AskModel）：正在写的提问、正在回答的、出错的
   Speaker.swift          朗读：调 KokoroKit 合成、播放、告诉界面读到了哪个词
   Notifier.swift         本机通知、给小组件传数据
   Theme.swift            颜色、字体、按钮和卡片样式
   Views/Face.swift       会浮动的笑脸、来源色块、流动的渐变底色、「内容到达」的三个点
-  Views/EnglishText.swift  可以点词的英文正文和浮窗
+  Views/EnglishText.swift  可以点词、选句、拖选短语的英文正文和浮窗
+  Views/AskViews.swift     排在正文下面的提问卡片
   Views/BlockViews.swift   实战的 12 种内容块
   Views/…                引导页、每日、阅读页、实战、复盘、我的、主框架
   DebugSnapshot.swift    开发用：不显示窗口，直接把 Mac 的界面渲染成图
@@ -131,6 +134,7 @@ cd app/DailyArchKit && swift test
 
 # 加上对着真实服务端的用例（词典、同步、实战、设备、令牌）
 DA_LIVE_URL=http://127.0.0.1:8080 DA_LIVE_REG_CODE=<注册口令> swift test
+# 再加 DA_LIVE_AI=1：真的向 AI 问一次（服务端要配了 DA_AI_API_KEY，会花一次提问的钱）
 
 # 界面测试：在模拟器里把主要流程点一遍
 cd app && TEST_RUNNER_DA_REG_CODE=<注册口令> xcodebuild test -project DailyArch.xcodeproj \
@@ -145,15 +149,37 @@ cd app/KokoroKit && swift test
 
 其中 `G2PTests` 把 App 自带的示例内容和一批刁钻的句子（三千多个词）转成音素，和 misaki 原版的输出逐词对比，不同的要少于 1.5%（现在是 0.9%，大多是有意不同：比如原版把 `/` 念成 slash，这里只停顿）。`EngineTests` 真的跑模型，检查出来的声音和每个词的时间。
 
-界面测试需要服务端里有 `seed-sample.sh` 推的示例内容和导入好的词典。测试时朗读照常合成和播放，只是音量为零（`DA_MUTE=1`）：
+界面测试需要服务端里有 `seed-sample.sh` **当天**推的示例内容和导入好的词典；不是默认的 8080 时用 `TEST_RUNNER_DA_URL` 指定地址。**Mac 锁着屏的时候系统不给声音输出，模拟器里一开始朗读 App 就会卡住然后崩**（崩在系统的音频服务里），所以带朗读的步骤（`testCreateReadAndSignOut` 的后半段、`testChooseVoice`）要在解锁的时候跑；锁着屏时可以加 `TEST_RUNNER_DA_SILENT_CLOCK=1`，朗读照常合成但不开声音设备，其余步骤照样能验证。测试时朗读照常合成和播放，只是音量为零（`DA_MUTE=1`）：
 
-- `testCreateReadAndSignOut`：输错口令 → 输对 → 恢复码 → 每日 → 阅读、译文 → 点词、加入复盘、整句 → 朗读 → 读完了 → 翻日期 → 退出 → 重启仍在引导页。
+- `testCreateReadAndSignOut`：输错口令 → 输对 → 恢复码 → 每日 → 阅读、译文 → 点词、加入复盘、整句、长按选整句 → 在正文上滑动能滚动页面 → 朗读 → 读完了 → 翻日期 → 退出 → 重启仍在引导页。
 - `testScenesReviewAndMe`：一卒加入复盘 → 实战项目、学完一节、各种内容块、对话练习 → 复习一轮 → 手动添加（词典自动带出）→ 条目详情 → 足迹 → 设备（生成关联码）→ Agent 接入（建令牌）→ 退出。
+- `testAskAboutSelection`（要加 `TEST_RUNNER_DA_ASK_TEST=1`）：点词 → 提问 → 选一个常问问题 → 回答一段一段出来 → 追问 → 收起、展开 → 按住拖选一段短语（页面不能跟着滚）→ 上游报余额不足时的提示 → 回答到一半点停止 → 重启后还在 → 删除。它检查的是固定的回答内容，所以服务端的 `DA_AI_BASE_URL` 要指向一个假的上游，平时不跑。假上游要做到：最后一问里有 `FAIL` 时回 402，有 `SLOW` 时慢慢回，第一问的回答以「这里的」开头、以「正因为如此，重试才是安全的」结尾，追问的回答里有 `That is why`。
+- `testReadAloudControls`：朗读全文 → 进度条出现并自己往前走 → 下一句、上一句（刚跳过来时退一句，读了一会儿之后回到句首）→ 点进度条跳到后面，页面跟着滚过去 → 拖回开头 → 一直点下一句直到读完，进度条收起 → 跳到最后一句等它自己读完。默认用 `DA_SILENT_CLOCK`（见下面的开发变量），锁着屏也能跑；加 `TEST_RUNNER_DA_REAL_AUDIO=1` 就走真的播放器（静音）。
 - `testChooseVoice`：我的 → 朗读音色 → 试听一个（等它自己读完）→ 选另一个 → 设置页跟着变。
 - `testNotificationAndWidget`（要加 `TEST_RUNNER_DA_NOTIFY_TEST=1`）：打开通知，等外面推一条新的一卒，看「内容到达」和通知横幅。需要另一个进程在测试写出 `ready.txt` 之后推内容，平时不跑。
 - `testWidgetOnHomeScreen`（要加 `TEST_RUNNER_DA_WIDGET_TEST=1`）：把小组件加到模拟器桌面。它操作的是系统桌面，步骤跟系统版本和语言有关，平时不跑。
 
 这些测试会在服务端留下测试用户，只对着本地的开发服务端跑。每条都要新建用户，服务端默认每小时只让注册 5 次，见 server/README 里 `DA_REGISTER_PER_HOUR` 的说明。
+
+## 日志和崩溃
+
+App 把运行日志写进系统的统一日志（`DailyArchKit/Sources/DailyArchKit/Log.swift`），subsystem 是 `dev.dailyarch.app`，分五类：`app`（启动、登录、退出、查新内容）、`api`（每个请求的路径、状态码、耗时）、`sync`（学习数据同步）、`speech`（朗读的开始、跳转、结束、出错）、`ask`（提问的发出、答完、出错）。不记令牌、凭证，也不记问了什么、答了什么。
+
+```bash
+# 写全路径 /usr/bin/log：zsh 里有个同名的内置命令，直接敲 log 可能跑到它那里去
+# Mac：最近一小时的（开始 / 结束 / 出错这一级会存盘，App 崩了之后也查得到）
+/usr/bin/log show --last 1h --info --predicate 'subsystem == "dev.dailyarch.app"'
+# 实时看，连每个请求都有
+/usr/bin/log stream --level debug --predicate 'subsystem == "dev.dailyarch.app"'
+
+# iPhone：连上 Mac，在「控制台」App 左边选手机实时看；事后取：
+sudo /usr/bin/log collect --device --last 1h --output phone.logarchive
+/usr/bin/log show phone.logarchive --info --predicate 'subsystem == "dev.dailyarch.app"'
+```
+
+崩溃报告是系统记的：Mac 版和模拟器里的在 `~/Library/Logs/DiagnosticReports/DailyArch-*.ips`（报告里的 `procPath` 带 `CoreSimulator` 的是模拟器）；iPhone 上的在「设置 → 隐私与安全性 → 分析与改进 → 分析数据」，或者 Xcode 的 Devices 窗口里。
+
+已知的一种：**Mac 锁着屏时在模拟器里朗读，App 会卡住然后崩**，栈里是 `AURemoteIO … _ReportRPCTimeout`。这是模拟器向系统要声音输出要不到，不是 App 的问题，只在模拟器里有。跑界面测试时会因此弹出「DailyArch quit unexpectedly」。
 
 ## 几个需要知道的做法
 
@@ -161,6 +187,8 @@ cd app/KokoroKit && swift test
 - **明文 HTTP**：App 只允许对本机和局域网地址走 HTTP，公网地址必须是 HTTPS。
 - **凭证存在哪**：iOS 和正式构建存在系统钥匙串里。Mac 的开发构建存在 App 沙盒里的一个文件中，因为没有开发者账号签名的 Mac App 每次重新编译后读钥匙串都会弹密码框。
 - **学习数据存在哪**：记忆本、复习记录、进度、足迹存在 App 沙盒里的一个 JSON 文件中，改动后自动同步到服务端。退出设备时本机这份会清掉，服务端的还在。
+- **提问**：密钥不在 App 里，App 把问题交给服务端（`POST /v1/ai/ask`），回答一段一段传回来。问答存在学习数据里，跟着同步。服务端没开这个功能或者是旧版时，「提问」按钮还在，点了会在卡片里说明原因。旧版服务端不认识提问这种学习数据，带着它的那一批同步会被整批拒掉；App 遇到这种情况就先不传提问串（留在本机），别的数据照常同步，下次启动再试。
+- **选中文字的手势**（`EnglishText.swift` 的 `touchLayer`）：点词和长按整句是一组互斥的手势。两条踩过的坑：「拖动中」的回调不能加在「长按接拖动」这个组合手势上，加了点词就不触发了，要加在组合里面的那个拖动手势上；iPhone 上不能再并排放一个最小距离为 0 的拖动手势，手指落在正文上的滑动会被它截走，页面滚不动（`testCreateReadAndSignOut` 里有一步专门检查）。Mac 上鼠标拖动不滚动页面，所以 Mac 用并行的拖动手势，不用先按住。
 - **离线**：看过的内容和查过的词按原样缓存在磁盘上，没网时能读、能复习，并提示「离线中」。离线时的改动等有网了再同步。
 - **朗读**：模型在设备上跑，不联网，见上面「朗读」一节。App 因此大了一百多 MB。
 - **自检**：带 `DA_SPEAK_TEST="一句英文"` 启动时，App 会静音读一遍，把多久出声、高亮依次走过哪些词打印到标准输出。改了朗读相关的代码之后可以用它在命令行里确认整条链路是通的。
@@ -171,12 +199,16 @@ cd app/KokoroKit && swift test
   - `DA_AUTOSETUP_URL` + `DA_AUTOSETUP_CODE`：跳过引导页自动注册；换成 `DA_AUTOLINK_CODE` 则是用关联码或恢复码关联已有用户。
   - `DA_RESET=1`：启动时清掉本机凭证。`DA_SECTION=scenes|review|me`：启动后停在某个栏目。`DA_OPEN_FIRST_ARTICLE=1`：自动打开第一篇。
   - `DA_CHECK_SECONDS=3`：把「每 15 分钟问一次有没有新内容」调短。`DA_NOTIFY_ALWAYS=1`：App 在前台时也发通知。`DA_DUMP_PENDING=1`：把排好的复盘提醒打印出来。
+  - `DA_EXPAND_ASKS=1`：所有提问卡片默认展开（截图检查用）。
+  - `DA_SILENT_CLOCK=1`：朗读照常合成，但不开声音设备，「播到哪了」按时钟算。高亮、进度、跳句、读完收尾都照常，只是没有声音也不经过播放器。给锁着屏的 Mac 上跑界面测试用。
   - `DA_SNAPSHOT=1`（只有 Mac）：不显示窗口，把四个栏目各渲染成一张图存到 App 沙盒的临时目录（`~/Library/Containers/dev.dailyarch.app/Data/tmp/`），然后退出。
 
 ## 还没做的
 
 - 真机上只验证到「用免费账号签名、装到 iPhone 上」这一步。装上之后的实际使用（小组件能不能读到内容、iOS 后台刷新多久被叫醒一次）还没有验证。
-- 拖选任意范围作为短语加入；记忆本按来源筛选。
+- 记忆本按来源筛选。
+- 朗读：没有暂停后继续；一卒和实战里的朗读没有进度条；进度条和上一句 / 下一句在有真实声音输出的情况下还没验证过（见 HANDOFF）。
+- 提问：没有「我问过的所有问题」的列表；Mac 上的鼠标拖选和提问卡片的实际操作没有验证过（只验证了 iOS 模拟器）。
 - 一天有多条一卒时横滑（现在是上下排列）。
 - Mac 的小组件；深色模式。
 - 通知按来源和类型分别开关。

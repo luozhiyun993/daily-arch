@@ -2,7 +2,8 @@ import DailyArchKit
 import SwiftUI
 
 // 可以点词的英文正文。一卒、日读、实战里所有要学的英文都用它显示：
-// 点一个词出浮窗（释义、发音、加入复盘），长按选中整句，已加入的词带下划线，朗读时跟着高亮。
+// 点一个词出浮窗（释义、发音、加入复盘），长按选中整句，按住再拖（Mac 上直接拖）选一段短语，
+// 已加入的词带下划线，朗读时跟着高亮。选中的内容可以向 AI 提问，问答排在这一段的下面。
 
 /// 这段文字来自哪里。加入记忆本时记下来。
 struct TextOrigin: Equatable {
@@ -15,7 +16,7 @@ struct TextOrigin: Equatable {
 @Observable
 final class WordSelection {
     struct Target: Equatable {
-        enum Kind { case word, sentence }
+        enum Kind { case word, sentence, phrase }
         var kind: Kind
         var segmentID: String
         /// 选中的范围（纯文本里的 UTF-16 偏移）。
@@ -23,6 +24,10 @@ final class WordSelection {
         var text: String
         /// 所在的句子。选中的就是句子时和 `text` 相同。
         var sentence: String
+        /// 所在句子的范围。
+        var sentenceRange: Range<Int>
+        /// 所在的整段纯文本。提问时作为上下文。
+        var paragraph: String
         /// 这段文字的中文（整段只有一句时才用得上）。
         var zh: String?
         var origin: TextOrigin
@@ -41,10 +46,12 @@ private struct WordAttribute: TextAttribute {
     let index: Int
 }
 
-/// 在系统排好的文字上加画：选中的底色、朗读中的底色、已加入的下划线。
+/// 在系统排好的文字上加画：选中的底色、朗读中的底色、提问过的底色、已加入的下划线。
 private struct StudyTextRenderer: TextRenderer {
     var selected: Set<Int>
     var speaking: Set<Int>
+    /// 提问过（或正要提问）的词。
+    var asked: Set<Int>
     var saved: Set<Int>
     /// 刚加入的那个词：下划线从左到右划出来。
     var drawing: Set<Int>
@@ -55,29 +62,63 @@ private struct StudyTextRenderer: TextRenderer {
         set { progress = newValue }
     }
 
+    private enum Tint: Equatable {
+        case selected, speaking, asked
+
+        var color: Color {
+            switch self {
+            case .selected: Palette.bubble
+            case .speaking: Palette.peach
+            case .asked: Palette.lavenderSoft
+            }
+        }
+    }
+
+    private func tint(_ index: Int) -> Tint? {
+        if selected.contains(index) { return .selected }
+        if speaking.contains(index) { return .speaking }
+        if asked.contains(index) { return .asked }
+        return nil
+    }
+
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
         for line in layout {
+            // 先画底色。同一行里挨着的同色的词连成一条，中间的空格和标点也盖住。
+            var band: (tint: Tint, rect: CGRect, last: Int)?
+            func flush() {
+                if let band {
+                    context.fill(
+                        Path(roundedRect: band.rect.insetBy(dx: -2, dy: -1), cornerRadius: 5),
+                        with: .color(band.tint.color))
+                }
+                band = nil
+            }
             for run in line {
-                if let word = run[WordAttribute.self] {
+                guard let word = run[WordAttribute.self] else { continue }
+                let rect = run.typographicBounds.rect
+                guard let tint = tint(word.index) else {
+                    flush()
+                    continue
+                }
+                if let current = band, current.tint == tint, word.index - current.last <= 2 {
+                    band = (tint, current.rect.union(rect), word.index)
+                } else {
+                    flush()
+                    band = (tint, rect, word.index)
+                }
+            }
+            flush()
+
+            for run in line {
+                if let word = run[WordAttribute.self], saved.contains(word.index) {
                     let rect = run.typographicBounds.rect
-                    if selected.contains(word.index) {
-                        context.fill(
-                            Path(roundedRect: rect.insetBy(dx: -2, dy: -1), cornerRadius: 5),
-                            with: .color(Palette.bubble))
-                    } else if speaking.contains(word.index) {
-                        context.fill(
-                            Path(roundedRect: rect.insetBy(dx: -2, dy: -1), cornerRadius: 5),
-                            with: .color(Palette.peach))
-                    }
-                    if saved.contains(word.index) {
-                        let fraction = drawing.contains(word.index) ? progress : 1
-                        if fraction > 0 {
-                            var underline = Path()
-                            let y = rect.maxY - 1
-                            underline.move(to: CGPoint(x: rect.minX, y: y))
-                            underline.addLine(to: CGPoint(x: rect.minX + rect.width * fraction, y: y))
-                            context.stroke(underline, with: .color(Palette.clay), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                        }
+                    let fraction = drawing.contains(word.index) ? progress : 1
+                    if fraction > 0 {
+                        var underline = Path()
+                        let y = rect.maxY - 1
+                        underline.move(to: CGPoint(x: rect.minX, y: y))
+                        underline.addLine(to: CGPoint(x: rect.minX + rect.width * fraction, y: y))
+                        context.stroke(underline, with: .color(Palette.clay), style: StrokeStyle(lineWidth: 2, lineCap: .round))
                     }
                 }
                 context.draw(run)
@@ -87,7 +128,7 @@ private struct StudyTextRenderer: TextRenderer {
 }
 
 struct EnglishText: View {
-    /// 这一段的标识：朗读高亮和选中状态靠它对应。
+    /// 这一段的标识：朗读高亮、选中状态和提问都靠它对应。
     let id: String
     /// 可以带行内标记（加粗、斜体、行内代码）。
     let source: String
@@ -103,50 +144,145 @@ struct EnglishText: View {
     @Environment(WordSelection.self) private var selection: WordSelection?
     @Environment(Speaker.self) private var speaker: Speaker?
     @Environment(LearningModel.self) private var learning: LearningModel?
+    @Environment(AskModel.self) private var asks: AskModel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var underline = 1.0
+    /// 正在拖选的范围，用来实时高亮。手一松就清掉。
+    @State private var dragging: Range<Int>?
+    @State private var track = DragTrack()
 
     private var tokens: [TextToken] { Tokenizer.tokens(source) }
 
     var body: some View {
         let tokens = self.tokens
+        let plain = tokens.map(\.text).joined()
+        // 遮住练习的时候不显示提问，免得把答案露出来
+        let threads = interactive ? (learning?.snapshot.asks[id] ?? []) : []
+        let draft = interactive && asks?.draft?.segment == id ? asks?.draft : nil
         let renderer = StudyTextRenderer(
             selected: selectedTokens(tokens), speaking: speakingTokens(tokens),
+            asked: askedTokens(tokens, plain, threads, draft),
             saved: savedTokens(tokens), drawing: drawingTokens(tokens), progress: underline)
-        build(tokens)
-            .font(.mono(size, weight: weight))
-            .lineSpacing(size * 0.5)
-            .foregroundStyle(color)
-            .fixedSize(horizontal: false, vertical: true)
-            .textRenderer(renderer)
-            .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
-                if interactive, selection != nil, let anchored = layouts.first {
-                    GeometryReader { geo in
-                        let origin = geo[anchored.origin]
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .gesture(
-                                LongPressGesture(minimumDuration: 0.35)
-                                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
-                                    .onEnded { value in
-                                        if case .second(true, let drag?) = value {
-                                            pick(at: drag.startLocation, sentence: true, tokens, anchored.layout, origin, geo)
-                                        }
-                                    }
-                                    .exclusively(before: SpatialTapGesture(coordinateSpace: .local).onEnded { value in
-                                        pick(at: value.location, sentence: false, tokens, anchored.layout, origin, geo)
-                                    })
-                            )
+        VStack(alignment: .leading, spacing: 8) {
+            build(tokens)
+                .font(.mono(size, weight: weight))
+                .lineSpacing(size * 0.5)
+                .foregroundStyle(color)
+                .fixedSize(horizontal: false, vertical: true)
+                .textRenderer(renderer)
+                .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
+                    if interactive, selection != nil, let anchored = layouts.first {
+                        GeometryReader { geo in
+                            touchLayer(Touch(tokens: tokens, plain: plain, layout: anchored.layout, origin: geo[anchored.origin], geo: geo))
+                        }
                     }
                 }
+                .onChange(of: learning?.justAdded) {
+                    guard !drawingTokens(tokens).isEmpty, !reduceMotion else { return }
+                    underline = 0
+                    withAnimation(.easeOut(duration: 0.55)) { underline = 1 }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(InlineMarkdown.plain(source))
+            if !threads.isEmpty || draft != nil {
+                AskStack(threads: threads, draft: draft)
             }
-            .onChange(of: learning?.justAdded) {
-                guard !drawingTokens(tokens).isEmpty, !reduceMotion else { return }
-                underline = 0
-                withAnimation(.easeOut(duration: 0.55)) { underline = 1 }
+        }
+    }
+
+    /// 一次触摸要用到的东西：排好的文字和它在这个视图里的位置。
+    private struct Touch {
+        let tokens: [TextToken]
+        let plain: String
+        let layout: Text.Layout
+        let origin: CGPoint
+        let geo: GeometryProxy
+    }
+
+    /// 一次拖动的进展。放在引用类型里，改它不会让界面重画。
+    private final class DragTrack {
+        var start: CGPoint?
+        /// 已经算作「在选一段」了。
+        var armed = false
+        /// 上一次拖选出结果的时间。紧跟着的那一下点击不算数。
+        var committedAt = Date.distantPast
+    }
+
+    /// 盖在文字上接手势的一层：点一下选词，长按选整句，按住之后拖动（Mac 上直接拖）选一段。
+    ///
+    /// 两个平台的写法不一样，改之前先看清楚这两条：
+    /// - 「拖动中」的回调不能加在「长按接拖动」这个组合手势上（onChanged、updating 都不行）：加了之后点击就不再触发。
+    ///   可以加在组合里面的那个拖动手势上，它在长按成立之后才开始。
+    /// - iPhone 上不能再并排放一个最小距离为 0 的拖动手势：手指落在文字上的滑动会被它截走，页面滚不动。
+    @ViewBuilder
+    private func touchLayer(_ touch: Touch) -> some View {
+        let tap = SpatialTapGesture(coordinateSpace: .local).onEnded { value in
+            if dragging != nil { dragging = nil }
+            guard Date().timeIntervalSince(track.committedAt) > 0.3 else { return }
+            pick(at: value.location, sentence: false, touch)
+        }
+        #if os(macOS)
+        let press = LongPressGesture(minimumDuration: 0.35)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
+            .onEnded { value in
+                guard case .second(true, let drag?) = value else { return }
+                // 鼠标挪开了就是在拖选，由下面的 sweep 处理；原地松手才是选整句
+                if dragRange(from: drag.startLocation, to: drag.location, touch) == nil {
+                    pick(at: drag.startLocation, sentence: true, touch)
+                }
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(InlineMarkdown.plain(source))
+        // 鼠标可以直接拖着选，不用先按住（Mac 上拖动不会滚动页面）
+        let sweep = DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { drag in
+                if track.start != drag.startLocation {
+                    track.start = drag.startLocation
+                    track.armed = false
+                }
+                if !track.armed {
+                    track.armed = hypot(drag.translation.width, drag.translation.height) > 6
+                }
+                guard track.armed else { return }
+                let range = dragRange(from: drag.startLocation, to: drag.location, touch)
+                if range != dragging { dragging = range }
+            }
+            .onEnded { drag in
+                let armed = track.armed
+                track.start = nil
+                track.armed = false
+                dragging = nil
+                if armed, let range = dragRange(from: drag.startLocation, to: drag.location, touch) {
+                    track.committedAt = Date()
+                    pick(range: range, touch)
+                }
+            }
+        Color.clear
+            .contentShape(Rectangle())
+            .gesture(press.exclusively(before: tap))
+            .simultaneousGesture(sweep)
+        #else
+        // 按住 0.35 秒之后的拖动：边拖边显示选到了哪里
+        let hold = DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { drag in
+                let range = dragRange(from: drag.startLocation, to: drag.location, touch)
+                if range != dragging { dragging = range }
+            }
+        let press = LongPressGesture(minimumDuration: 0.35)
+            .sequenced(before: hold)
+            .onEnded { value in
+                dragging = nil
+                guard case .second(true, let drag?) = value else { return }
+                if let range = dragRange(from: drag.startLocation, to: drag.location, touch) {
+                    track.committedAt = Date()
+                    pick(range: range, touch)
+                } else {
+                    // 原地松手是选整句
+                    pick(at: drag.startLocation, sentence: true, touch)
+                }
+            }
+        Color.clear
+            .contentShape(Rectangle())
+            .gesture(press.exclusively(before: tap))
+        #endif
     }
 
     private func build(_ tokens: [TextToken]) -> Text {
@@ -166,6 +302,10 @@ struct EnglishText: View {
         token.text.lowercased().replacingOccurrences(of: "’", with: "'")
     }
 
+    private static func words(_ tokens: [TextToken], in range: Range<Int>) -> Set<Int> {
+        Set(tokens.indices.filter { tokens[$0].isWord && tokens[$0].start < range.upperBound && tokens[$0].end > range.lowerBound })
+    }
+
     private func savedTokens(_ tokens: [TextToken]) -> Set<Int> {
         guard let saved = learning?.snapshot.savedForms, !saved.isEmpty else { return [] }
         return Set(tokens.indices.filter { tokens[$0].isWord && saved.contains(Self.form(tokens[$0])) })
@@ -181,59 +321,120 @@ struct EnglishText: View {
     }
 
     private func selectedTokens(_ tokens: [TextToken]) -> Set<Int> {
+        if let dragging { return Self.words(tokens, in: dragging) }
         guard let target = selection?.target, target.segmentID == id else { return [] }
-        return Set(tokens.indices.filter { tokens[$0].isWord && tokens[$0].start < target.range.upperBound && tokens[$0].end > target.range.lowerBound })
+        return Self.words(tokens, in: target.range)
     }
 
     private func speakingTokens(_ tokens: [TextToken]) -> Set<Int> {
         guard let speaker, speaker.currentID == id, let range = speaker.currentRange else { return [] }
-        return Set(tokens.indices.filter { tokens[$0].isWord && tokens[$0].start < range.upperBound && tokens[$0].end > range.lowerBound })
+        return Self.words(tokens, in: range)
+    }
+
+    /// 提问过的文字，加上正要提问的那一段。
+    private func askedTokens(_ tokens: [TextToken], _ plain: String, _ threads: [AskThread], _ draft: AskModel.Draft?) -> Set<Int> {
+        var out: Set<Int> = []
+        for thread in threads {
+            if let range = thread.range(in: plain) { out.formUnion(Self.words(tokens, in: range)) }
+        }
+        if let draft { out.formUnion(Self.words(tokens, in: draft.range)) }
+        return out
+    }
+
+    /// 每个词在这个视图里的位置。一个词折成两行时是两块。
+    private func wordRects(_ touch: Touch) -> [(index: Int, rect: CGRect)] {
+        var out: [(Int, CGRect)] = []
+        for line in touch.layout {
+            for run in line {
+                guard let word = run[WordAttribute.self] else { continue }
+                out.append((word.index, run.typographicBounds.rect.offsetBy(dx: touch.origin.x, dy: touch.origin.y)))
+            }
+        }
+        return out
+    }
+
+    /// 离这个点最近的词。先比行（竖直方向的距离算得重），再比左右。
+    private func nearestWord(to point: CGPoint, _ rects: [(index: Int, rect: CGRect)]) -> Int? {
+        func distance(_ rect: CGRect) -> CGFloat {
+            let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
+            let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
+            return dx + dy * 8
+        }
+        return rects.min { distance($0.rect) < distance($1.rect) }?.index
+    }
+
+    /// 从按下的地方拖到现在的地方，盖住了哪一段。手还没怎么动、或者只盖住一个词的一部分时返回 nil。
+    private func dragRange(from start: CGPoint, to end: CGPoint, _ touch: Touch) -> Range<Int>? {
+        guard hypot(end.x - start.x, end.y - start.y) > 8 else { return nil }
+        let rects = wordRects(touch)
+        guard let a = nearestWord(to: start, rects), let b = nearestWord(to: end, rects) else { return nil }
+        let first = touch.tokens[min(a, b)], last = touch.tokens[max(a, b)]
+        return first.start..<last.end
+    }
+
+    private func sentence(at offset: Int, _ touch: Touch) -> (range: Range<Int>, text: String) {
+        let range = Tokenizer.sentenceRange(at: offset, in: touch.plain, sentences: sentences)
+        return (range, Tokenizer.substring(touch.plain, range).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// 把选中的范围记成当前的目标。`anchor` 是选中的文字占的那一块，浮窗贴着它。
+    private func select(
+        _ kind: WordSelection.Target.Kind, range: Range<Int>, text: String,
+        sentence: (range: Range<Int>, text: String), anchor: CGRect, _ touch: Touch
+    ) -> WordSelection.Target {
+        let space = touch.geo.frame(in: .named(WordPopoverHost.space)).origin
+        let viewportTop = touch.geo.frame(in: .scrollView(axis: .vertical)).origin.y
+        let wholeIsOneSentence = sentence.text.count >= touch.plain.trimmingCharacters(in: .whitespacesAndNewlines).count
+        return .init(
+            kind: kind, segmentID: id, range: range, text: text, sentence: sentence.text,
+            sentenceRange: sentence.range, paragraph: touch.plain,
+            zh: wholeIsOneSentence && kind != .phrase ? zh : nil, origin: origin,
+            frame: anchor.offsetBy(dx: space.x, dy: space.y), roomAbove: viewportTop + anchor.minY)
+    }
+
+    /// 一组词合起来占的那一块。选中的内容可能跨好几行：浮窗放在这一块的上面或下面，不盖住选中的文字。
+    private func bounds(of words: Set<Int>, _ rects: [(index: Int, rect: CGRect)]) -> CGRect? {
+        rects.filter { words.contains($0.index) }.map(\.rect).reduce(nil) { $0?.union($1) ?? $1 }
+    }
+
+    /// 拖选结束：盖住一个词就当作点了这个词，盖住好几个就是一段短语。
+    private func pick(range: Range<Int>, _ touch: Touch) {
+        guard let selection else { return }
+        let rects = wordRects(touch)
+        let covered = Self.words(touch.tokens, in: range).sorted()
+        guard let first = covered.first, let anchor = bounds(of: Set(covered), rects) else { return }
+        let context = sentence(at: touch.tokens[first].start, touch)
+        if covered.count == 1 {
+            let token = touch.tokens[first]
+            selection.target = select(.word, range: token.start..<token.end, text: token.text, sentence: context, anchor: anchor, touch)
+            return
+        }
+        let text = Tokenizer.substring(touch.plain, range)
+        // 正好是一整句的话就按句子算，可以带上中文
+        if text == context.text {
+            selection.target = select(.sentence, range: context.range, text: text, sentence: context, anchor: anchor, touch)
+        } else {
+            selection.target = select(.phrase, range: range, text: text, sentence: context, anchor: anchor, touch)
+        }
     }
 
     /// 找出点到的词，记成当前选中的目标。点在空白处就取消选中。
-    private func pick(
-        at point: CGPoint, sentence wantSentence: Bool, _ tokens: [TextToken],
-        _ layout: Text.Layout, _ origin: CGPoint, _ geo: GeometryProxy
-    ) {
+    private func pick(at point: CGPoint, sentence wantSentence: Bool, _ touch: Touch) {
         guard let selection else { return }
-        var hit: (index: Int, rect: CGRect)?
-        var frames: [Int: CGRect] = [:]
-        for line in layout {
-            for run in line {
-                guard let word = run[WordAttribute.self] else { continue }
-                let rect = run.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y)
-                frames[word.index] = frames[word.index]?.union(rect) ?? rect
-                // 行间的空隙也算在词上，手指不用点得那么准
-                if hit == nil, rect.insetBy(dx: -1, dy: -size * 0.25).contains(point) {
-                    hit = (word.index, rect)
-                }
-            }
-        }
-        guard let hit, tokens.indices.contains(hit.index) else {
+        let rects = wordRects(touch)
+        // 行间的空隙也算在词上，手指不用点得那么准
+        guard let hit = rects.first(where: { $0.rect.insetBy(dx: -1, dy: -size * 0.25).contains(point) }),
+              touch.tokens.indices.contains(hit.index) else {
             selection.clear()
             return
         }
-        let token = tokens[hit.index]
-        let plain = tokens.map(\.text).joined()
-        let sentenceRange = Tokenizer.sentenceRange(at: token.start, in: plain, sentences: sentences)
-        let sentenceText = Tokenizer.substring(plain, sentenceRange).trimmingCharacters(in: .whitespacesAndNewlines)
-        let space = geo.frame(in: .named(WordPopoverHost.space)).origin
-        let viewportTop = geo.frame(in: .scrollView(axis: .vertical)).origin.y
-        let wholeIsOneSentence = sentenceText.count >= plain.trimmingCharacters(in: .whitespacesAndNewlines).count
-
+        let token = touch.tokens[hit.index]
+        let context = sentence(at: token.start, touch)
         if wantSentence {
-            // 句子可能跨好几行，浮窗贴着它的第一行
-            let first = tokens.indices.first { tokens[$0].isWord && tokens[$0].start >= sentenceRange.lowerBound }
-            let anchor = first.flatMap { frames[$0] } ?? hit.rect
-            selection.target = .init(
-                kind: .sentence, segmentID: id, range: sentenceRange, text: sentenceText, sentence: sentenceText,
-                zh: wholeIsOneSentence ? zh : nil, origin: self.origin, frame: anchor.offsetBy(dx: space.x, dy: space.y),
-                roomAbove: viewportTop + anchor.minY)
+            let anchor = bounds(of: Self.words(touch.tokens, in: context.range), rects) ?? hit.rect
+            selection.target = select(.sentence, range: context.range, text: context.text, sentence: context, anchor: anchor, touch)
         } else {
-            let next = WordSelection.Target(
-                kind: .word, segmentID: id, range: token.start..<token.end, text: token.text, sentence: sentenceText,
-                zh: wholeIsOneSentence ? zh : nil, origin: self.origin, frame: hit.rect.offsetBy(dx: space.x, dy: space.y),
-                roomAbove: viewportTop + hit.rect.minY)
+            let next = select(.word, range: token.start..<token.end, text: token.text, sentence: context, anchor: hit.rect, touch)
             // 再点一次同一个词是收起
             selection.target = selection.target == next ? nil : next
         }
@@ -282,7 +483,7 @@ extension View {
     func wordPopoverHost() -> some View { modifier(WordPopoverHost()) }
 }
 
-/// 浮窗本身。单词：音标、发音、最多三行释义、加入复盘。句子：朗读、中文、加入复盘。
+/// 浮窗本身。单词：音标、发音、最多三行释义、加入复盘。句子和短语：朗读、中文、加入复盘。都可以提问。
 private struct WordPopover: View {
     let target: WordSelection.Target
 
@@ -290,6 +491,7 @@ private struct WordPopover: View {
     @Environment(WordSelection.self) private var selection
     @Environment(Speaker.self) private var speaker
     @Environment(LearningModel.self) private var learning
+    @Environment(AskModel.self) private var asks: AskModel?
 
     private enum Lookup {
         case loading
@@ -303,7 +505,7 @@ private struct WordPopover: View {
         VStack(alignment: .leading, spacing: 8) {
             switch target.kind {
             case .word: word
-            case .sentence: sentence
+            case .sentence, .phrase: sentence
             }
         }
         .padding(12)
@@ -384,11 +586,27 @@ private struct WordPopover: View {
                 var next = target
                 next.kind = .sentence
                 next.text = target.sentence
+                next.range = target.sentenceRange
                 selection.target = next
             }
             .buttonStyle(PillButtonStyle(compact: true))
+            askButton
         }
         .padding(.top, 2)
+    }
+
+    /// 就选中的这段文字向 AI 提问：浮窗收起，提问卡片出现在这一段的下面。
+    @ViewBuilder
+    private var askButton: some View {
+        if let asks, let ref = target.origin.ref {
+            Button("提问") {
+                asks.begin(.init(
+                    ref: ref, title: target.origin.title, segment: target.segmentID, range: target.range,
+                    quote: target.text, context: target.paragraph))
+                selection.clear()
+            }
+            .buttonStyle(PillButtonStyle(compact: true))
+        }
     }
 
     private var isLoading: Bool {
@@ -413,13 +631,13 @@ private struct WordPopover: View {
     @ViewBuilder
     private var sentence: some View {
         HStack(alignment: .top, spacing: 8) {
-            Text(target.sentence)
+            Text(target.text)
                 .font(.mono(13))
                 .foregroundStyle(Palette.ink)
                 .lineLimit(4)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
-            SpeakButton(text: target.sentence, id: "popover-sentence")
+            SpeakButton(text: target.text, id: "popover-sentence")
         }
         if let zh = target.zh, !zh.isEmpty {
             Text(zh)
@@ -429,18 +647,21 @@ private struct WordPopover: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         HStack(spacing: 8) {
-            let saved = learning.snapshot.isSaved(.sentence, target.sentence)
+            let saved = learning.snapshot.isSaved(.sentence, target.text)
             Button(saved ? "已加入" : "加入复盘") {
                 Task {
+                    // 短语没有现成的中文，记下它所在的句子
                     await learning.add(MemoryItem(
-                        type: .sentence, text: target.sentence, meaning: target.zh, origin: .selected,
+                        type: .sentence, text: target.text, meaning: target.zh,
+                        context: target.kind == .phrase ? target.sentence : nil, origin: .selected,
                         sourceRef: target.origin.ref, sourceTitle: target.origin.title, createdAt: Date()))
                 }
             }
             .buttonStyle(PillButtonStyle(primary: !saved, compact: true))
             .disabled(saved)
-            Button("复制") { copyToPasteboard(target.sentence) }
+            Button("复制") { copyToPasteboard(target.text) }
                 .buttonStyle(PillButtonStyle(compact: true))
+            askButton
         }
         .padding(.top, 2)
     }

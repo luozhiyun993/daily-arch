@@ -42,6 +42,7 @@ struct ReaderView: View {
     @State private var showZh = false
     @Environment(Speaker.self) private var speaker
     @Environment(LearningModel.self) private var learning
+    @Environment(AskModel.self) private var asks: AskModel?
 
     init(summary: ArticleSummary, store: ContentStore, onSignedOut: @escaping () -> Void) {
         self.summary = summary
@@ -55,6 +56,17 @@ struct ReaderView: View {
     private func segmentID(_ index: Int) -> String { "\(summary.id)#\(index)" }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            page
+                // 跳到别的句子之后，把正在读的那一段滚到眼前。平时不跟着滚：用户可能正停在别处看
+                .onChange(of: speaker.jumps) {
+                    guard speaker.batch == ref, let id = speaker.currentID else { return }
+                    withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .center) }
+                }
+        }
+    }
+
+    private var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 heading
@@ -77,7 +89,8 @@ struct ReaderView: View {
         }
         .background(Palette.card)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let article = model.article { bottomBar(article) }
+            // 在提问的输入框里打字时收起：不然它会顶在键盘上面，把输入框挡住
+            if let article = model.article, !hidesBottomBar { bottomBar(article) }
         }
         .task { await model.load() }
         .onDisappear { if speaker.batch == ref { speaker.stop() } }
@@ -103,6 +116,14 @@ struct ReaderView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Palette.card, for: .navigationBar)
+        #endif
+    }
+
+    private var hidesBottomBar: Bool {
+        #if os(iOS)
+        asks?.typing ?? false
+        #else
+        false
         #endif
     }
 
@@ -144,6 +165,7 @@ struct ReaderView: View {
                         .padding(.leading, block.kind == .listItem ? 22 : 0)
                 }
             }
+            .id(segmentID(index))
         }
         // 译文段数和正文对不上时，没法逐段显示，整体放在正文后面。
         if showZh, !aligned, let zh = article.zh, !zh.isEmpty {
@@ -195,32 +217,35 @@ struct ReaderView: View {
             origin: origin, size: fontSize)
     }
 
-    /// 底部：朗读全文，和「读完了」。
+    /// 底部：朗读全文，和「读完了」。朗读的时候上面多一行进度。
     private func bottomBar(_ article: Article) -> some View {
         let speaking = speaker.batch == ref
         let read = learning.snapshot.done.contains(ref)
-        return HStack(spacing: 10) {
-            if speaking {
-                FaceView(size: 30, mood: .talking)
-                    .frame(width: 30, height: 30)
-            }
-            Button(speaking ? "停止朗读" : "朗读全文") {
-                let segments = (article.blocks ?? []).enumerated().map { index, block in
-                    Speaker.Segment(id: segmentID(index), text: InlineMarkdown.plain(block.text))
+        return VStack(spacing: 6) {
+            if speaking { SpeechTransport() }
+            HStack(spacing: 10) {
+                if speaking {
+                    FaceView(size: 30, mood: .talking)
+                        .frame(width: 30, height: 30)
                 }
-                speaker.toggle(segments, batch: ref)
-            }
-            .buttonStyle(PillButtonStyle())
-            Spacer()
-            Button {
-                Task {
-                    await learning.setDone(ref, !read)
-                    if !read { await learning.record(.article, ref: ref, title: summary.title) }
+                Button(speaking ? "停止朗读" : "朗读全文") {
+                    let segments = (article.blocks ?? []).enumerated().map { index, block in
+                        Speaker.Segment(id: segmentID(index), text: InlineMarkdown.plain(block.text))
+                    }
+                    speaker.toggle(segments, batch: ref)
                 }
-            } label: {
-                Label(read ? "已读完" : "读完了", systemImage: read ? "checkmark.circle.fill" : "checkmark")
+                .buttonStyle(PillButtonStyle())
+                Spacer()
+                Button {
+                    Task {
+                        await learning.setDone(ref, !read)
+                        if !read { await learning.record(.article, ref: ref, title: summary.title) }
+                    }
+                } label: {
+                    Label(read ? "已读完" : "读完了", systemImage: read ? "checkmark.circle.fill" : "checkmark")
+                }
+                .buttonStyle(PillButtonStyle(primary: !read))
             }
-            .buttonStyle(PillButtonStyle(primary: !read))
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 8)
@@ -238,6 +263,73 @@ struct ReaderView: View {
             i -= 1
         }
         return n
+    }
+}
+
+/// 朗读全文时的那一行：上一句、进度条（可以点、可以拖）、下一句。
+///
+/// 进度按字数算（见 SpeechOutline），跳转都落在句子的开头：声音是边读边合成的，没有一条现成的时间轴可以拖。
+private struct SpeechTransport: View {
+    @Environment(Speaker.self) private var speaker
+    /// 正在拖：手指下面的位置。松手才真的跳过去。
+    @State private var scrubbing: Double?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button { speaker.skipBack() } label: {
+                Image(systemName: "backward.end.fill").font(.system(size: 12))
+            }
+            .buttonStyle(PillButtonStyle(square: true))
+            .accessibilityLabel("上一句")
+            bar
+            Button { speaker.skipForward() } label: {
+                Image(systemName: "forward.end.fill").font(.system(size: 12))
+            }
+            .buttonStyle(PillButtonStyle(square: true))
+            .accessibilityLabel("下一句")
+        }
+    }
+
+    private var bar: some View {
+        let value = min(max(scrubbing ?? speaker.progress, 0), 1)
+        let knob: CGFloat = scrubbing == nil ? 10 : 16
+        return GeometryReader { geo in
+            let width = geo.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(Palette.bubble).frame(height: 4)
+                Capsule().fill(Palette.ink).frame(width: max(4, width * value), height: 4)
+                Circle().fill(Palette.ink)
+                    .frame(width: knob, height: knob)
+                    .offset(x: min(max(width * value - knob / 2, 0), max(width - knob, 0)))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in scrubbing = fraction(drag.location.x, width) }
+                    .onEnded { drag in
+                        speaker.seek(to: fraction(drag.location.x, width))
+                        scrubbing = nil
+                    }
+            )
+            .animation(.linear(duration: 0.15), value: value)
+        }
+        .frame(height: Metrics.pillHeight)
+        .accessibilityElement()
+        .accessibilityLabel("朗读进度")
+        .accessibilityValue("\(Int((value * 100).rounded()))%")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: speaker.skipForward()
+            case .decrement: speaker.skipBack()
+            @unknown default: break
+            }
+        }
+        .accessibilityIdentifier("speak-progress")
+    }
+
+    private func fraction(_ x: CGFloat, _ width: CGFloat) -> Double {
+        width > 0 ? Double(min(max(x / width, 0), 1)) : 0
     }
 }
 

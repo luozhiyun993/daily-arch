@@ -35,12 +35,35 @@ public enum APIError: Error, Equatable, Sendable {
         "writes_disabled": "服务器暂时关闭了写入。",
         "rate_limited": "操作太频繁，请稍后再试。",
         "not_found": "没有找到这条内容，可能已被撤回。",
+        "ai_disabled": "这台服务器还没有配置 AI（服务端要设置 DA_AI_API_KEY）。",
+        "ai_unsupported": "服务器的版本还不支持提问，需要先更新服务端。",
+        "ai_quota_exceeded": "今天的提问次数用完了，明天再问。",
+        "ai_bad_key": "服务器上配置的 AI 密钥不对。",
+        "ai_no_balance": "AI 账户的余额用完了。",
+        "ai_busy": "AI 服务正忙，过一会儿再试。",
+        "ai_unavailable": "服务器暂时连不上 AI 服务。",
+        "ai_interrupted": "回答中断了。",
     ]
 }
 
 /// 发请求的最小接口，测试时可以替换成假的。
 public protocol HTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
+    /// 按行读响应体，用于边生成边传回来的接口。
+    /// （必须是协议的要求而不只是扩展里的方法：否则通过协议类型调用时，永远走下面那个默认实现。）
+    func lines(_ request: URLRequest) async throws -> (AsyncThrowingStream<String, Error>, HTTPURLResponse)
+}
+
+extension HTTPTransport {
+    /// 默认实现等整个响应到了再拆行（测试里的假传输用它）；URLSession 是真的边收边给。
+    public func lines(_ request: URLRequest) async throws -> (AsyncThrowingStream<String, Error>, HTTPURLResponse) {
+        let (data, response) = try await send(request)
+        let text = String(decoding: data, as: UTF8.self)
+        return (AsyncThrowingStream { continuation in
+            for line in text.split(whereSeparator: \.isNewline) { continuation.yield(String(line)) }
+            continuation.finish()
+        }, response)
+    }
 }
 
 extension URLSession: HTTPTransport {
@@ -50,6 +73,26 @@ extension URLSession: HTTPTransport {
             throw URLError(.badServerResponse)
         }
         return (data, http)
+    }
+
+    public func lines(_ request: URLRequest) async throws -> (AsyncThrowingStream<String, Error>, HTTPURLResponse) {
+        let (bytes, response) = try await bytes(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        let stream = AsyncThrowingStream<String, Error> { continuation in
+            let task = Task {
+                do {
+                    for try await line in bytes.lines { continuation.yield(line) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            // 不再读了（用户点了停止）就断开连接，服务端随之停掉上游的生成
+            continuation.onTermination = { _ in task.cancel() }
+        }
+        return (stream, http)
     }
 }
 
@@ -68,13 +111,52 @@ enum HTTP {
         query: [URLQueryItem] = [], body: Data? = nil, bearer: String? = nil,
         transport: HTTPTransport
     ) async throws -> Data {
+        let request = try makeRequest(method, base, path, query: query, body: body, bearer: bearer, timeout: 15)
+        let started = Date()
+        let data: Data
+        let response: HTTPURLResponse
+        do {
+            (data, response) = try await transport.send(request)
+        } catch {
+            Log.api.error("\(method, privacy: .public) \(path, privacy: .public) 没连上: \(error.localizedDescription, privacy: .public)")
+            throw APIError.transport(error.localizedDescription)
+        }
+        let ms = Int(Date().timeIntervalSince(started) * 1000)
+        guard (200..<300).contains(response.statusCode) else {
+            let error = failure(status: response.statusCode, body: data)
+            if case .server(let status, let code, _) = error {
+                // 401 是会话到期，马上会换一个新的重试，不算出错
+                Log.api.log(
+                    level: status == 401 ? .info : .error,
+                    "\(method, privacy: .public) \(path, privacy: .public) → \(status) \(code, privacy: .public) \(ms)ms")
+            }
+            throw error
+        }
+        Log.api.info("\(method, privacy: .public) \(path, privacy: .public) → \(response.statusCode) \(ms)ms \(data.count)B")
+        return data
+    }
+
+    /// 非 2xx 的响应变成 APIError。
+    static func failure(status: Int, body: Data) -> APIError {
+        if let envelope = try? JSONDecoder().decode(ErrorEnvelope.self, from: body) {
+            return .server(
+                status: status, code: envelope.error.code,
+                message: envelope.error.message ?? "请求失败（\(status)）")
+        }
+        return .server(status: status, code: "http_\(status)", message: "请求失败（\(status)）")
+    }
+
+    static func makeRequest(
+        _ method: String, _ base: URL, _ path: String,
+        query: [URLQueryItem] = [], body: Data? = nil, bearer: String? = nil, timeout: TimeInterval
+    ) throws -> URLRequest {
         guard var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false) else {
             throw APIError.transport("服务器地址不对。")
         }
         if !query.isEmpty { components.queryItems = query }
         guard let url = components.url else { throw APIError.transport("服务器地址不对。") }
 
-        var request = URLRequest(url: url, timeoutInterval: 15)
+        var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = method
         if let body {
             request.httpBody = body
@@ -83,27 +165,7 @@ enum HTTP {
         if let bearer {
             request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
         }
-
-        let data: Data
-        let response: HTTPURLResponse
-        do {
-            (data, response) = try await transport.send(request)
-        } catch let error as URLError {
-            throw APIError.transport(error.localizedDescription)
-        } catch {
-            throw APIError.transport(error.localizedDescription)
-        }
-        guard (200..<300).contains(response.statusCode) else {
-            if let envelope = try? JSONDecoder().decode(ErrorEnvelope.self, from: data) {
-                throw APIError.server(
-                    status: response.statusCode, code: envelope.error.code,
-                    message: envelope.error.message ?? "请求失败（\(response.statusCode)）")
-            }
-            throw APIError.server(
-                status: response.statusCode, code: "http_\(response.statusCode)",
-                message: "请求失败（\(response.statusCode)）")
-        }
-        return data
+        return request
     }
 
     static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
@@ -327,6 +389,75 @@ public actor APIClient {
         return try HTTP.decode(Out.self, try await authorized("GET", "v1/push/logs")).logs
     }
 
+    // MARK: 划词提问
+
+    /// 就划出的一段文字向 AI 提问。返回的流一段一段给出回答的文字，回答完整结束时正常结束；
+    /// 中途断了会抛错（已经给出的文字仍然有效）。不再读这个流，请求就会取消。
+    public func ask(_ question: AskRequest) async throws -> AsyncThrowingStream<String, Error> {
+        let body = try ServerJSON.encode(question)
+        var token: String
+        if let session {
+            token = session
+        } else {
+            token = try await renewSession()
+        }
+        for attempt in 0..<2 {
+            // 两段文字之间可能隔很久（上游在排队或者在思考），所以超时放得很宽
+            let request = try HTTP.makeRequest(
+                "POST", credentials.serverURL, "v1/ai/ask", body: body, bearer: token, timeout: 120)
+            let lines: AsyncThrowingStream<String, Error>
+            let response: HTTPURLResponse
+            do {
+                (lines, response) = try await transport.lines(request)
+            } catch {
+                throw APIError.transport(error.localizedDescription)
+            }
+            if response.statusCode == 401 {
+                // 会话过期：换一次新的再试；再不行就是设备被移除了
+                guard attempt == 0 else { throw APIError.signedOut }
+                token = try await renewSession()
+                continue
+            }
+            guard (200..<300).contains(response.statusCode) else {
+                var raw = ""
+                for try await line in lines { raw += line }
+                if response.statusCode == 404 {
+                    throw APIError.server(status: 404, code: "ai_unsupported", message: "this server does not support asking")
+                }
+                throw HTTP.failure(status: response.statusCode, body: Data(raw.utf8))
+            }
+            return AsyncThrowingStream { continuation in
+                let task = Task {
+                    do {
+                        for try await line in lines {
+                            guard line.hasPrefix("data:"),
+                                  let event = try? JSONDecoder().decode(AskEvent.self, from: Data(line.dropFirst(5).utf8))
+                            else { continue }
+                            if let delta = event.delta, !delta.isEmpty { continuation.yield(delta) }
+                            if event.done == true {
+                                continuation.finish()
+                                return
+                            }
+                            if let error = event.error {
+                                continuation.finish(throwing: APIError.server(
+                                    status: 200, code: error.code, message: error.message ?? "回答中断了。"))
+                                return
+                            }
+                        }
+                        // 没等到结束标记连接就断了
+                        continuation.finish(throwing: APIError.server(status: 200, code: "ai_interrupted", message: "回答中断了。"))
+                    } catch is CancellationError {
+                        continuation.finish(throwing: CancellationError())
+                    } catch {
+                        continuation.finish(throwing: APIError.transport(error.localizedDescription))
+                    }
+                }
+                continuation.onTermination = { _ in task.cancel() }
+            }
+        }
+        throw APIError.signedOut
+    }
+
     // MARK: 新内容
 
     /// 上次之后有没有新内容。`since` 为 nil 时只拿游标。
@@ -369,6 +500,62 @@ extension APIClient: SyncRemote {
         }
         return SyncResult(cursor: cursor, more: root["more"] as? Bool ?? false, changes: out)
     }
+}
+
+/// 一次提问：划出的文字、它所在的段落，和这一串到目前为止的问答（最后一条是这次要问的）。
+public struct AskRequest: Encodable, Sendable {
+    public struct Message: Encodable, Sendable {
+        public var role: String
+        public var content: String
+
+        public init(role: String, content: String) {
+            self.role = role
+            self.content = content
+        }
+    }
+
+    public var quote: String
+    public var context: String?
+    public var title: String?
+    /// 用户的 CEFR 等级，AI 按它决定讲多深。
+    public var level: String?
+    public var messages: [Message]
+
+    public init(quote: String, context: String? = nil, title: String? = nil, level: String? = nil, messages: [Message]) {
+        self.quote = quote
+        self.context = context
+        self.title = title
+        self.level = level
+        self.messages = messages
+    }
+
+    /// 从一串提问拼出请求。
+    public init(thread: AskThread, level: String?) {
+        var messages: [Message] = []
+        for message in thread.messages {
+            let role = message.role.rawValue
+            if messages.last?.role == role {
+                // 连着两条同一方的（上一问没等到回答）：合成一条，保持一问一答交替
+                messages[messages.count - 1].content += "\n" + message.text
+            } else {
+                messages.append(Message(role: role, content: message.text))
+            }
+        }
+        // 服务端对每一项有长度上限，超出的截掉，不让整个请求被拒
+        self.init(
+            quote: String(thread.quote.prefix(2000)), context: thread.context.map { String($0.prefix(8000)) },
+            title: thread.title.map { String($0.prefix(300)) }, level: level, messages: messages)
+    }
+}
+
+private struct AskEvent: Decodable {
+    struct Failure: Decodable {
+        let code: String
+        let message: String?
+    }
+    let delta: String?
+    let done: Bool?
+    let error: Failure?
 }
 
 /// 关联到同一个用户的一台设备。

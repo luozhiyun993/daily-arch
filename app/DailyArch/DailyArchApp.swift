@@ -1,4 +1,5 @@
 import DailyArchKit
+import os
 import SwiftUI
 import UserNotifications
 #if os(iOS)
@@ -7,11 +8,22 @@ import BackgroundTasks
 
 @main
 struct DailyArchApp: App {
-    @State private var model = AppModel()
+    // 系统可能不止一次创建这个 App 结构体。模型只能有一份：
+    // 否则每多创建一次，就多一个对象去登录、同步、读写同一份学习数据（开发用的自动注册还会多注册一个用户）。
+    @State private var model = AppModel.shared
 
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        #if DEBUG
+        let flavor = "debug"
+        #else
+        let flavor = "release"
+        #endif
+        Log.app.notice("launch \(version, privacy: .public) (\(build, privacy: .public)) \(flavor, privacy: .public) \(ProcessInfo.processInfo.operatingSystemVersionString, privacy: .public)")
         Typeface.registerBundled()
         UNUserNotificationCenter.current().delegate = NotificationPresenter.shared
         // 朗读的命令行自检（DA_SPEAK_TEST），不依赖有没有窗口
@@ -39,6 +51,7 @@ struct DailyArchApp: App {
         // App 不在前台时，系统会不定期叫醒它去看有没有新内容（什么时候叫由系统决定）。
         .backgroundTask(.appRefresh(Notifier.refreshTaskID)) { await BackgroundRefresh.run() }
         .onChange(of: scenePhase) {
+            Log.app.info("scene phase \(String(describing: scenePhase), privacy: .public)")
             if scenePhase == .background {
                 BackgroundRefresh.schedule()
                 // 模型占三四百 MB，留在后台容易让整个 App 被系统清掉
@@ -77,10 +90,14 @@ enum BackgroundRefresh {
 @MainActor
 @Observable
 final class AppModel {
+    static let shared = AppModel()
+
     private(set) var credentials: Credentials?
     private(set) var store: ContentStore?
     /// 用户自己的学习数据：记忆本、进度、足迹。
     private(set) var learning: LearningModel?
+    /// 划词提问。
+    private(set) var asks: AskModel?
     /// 设备、令牌这些账号相关的接口直接用它调。
     private(set) var client: APIClient?
     let speaker = Speaker()
@@ -94,7 +111,7 @@ final class AppModel {
     @ObservationIgnored private var learningStore: LearningStore?
     @ObservationIgnored private let credentialStore: CredentialStore
 
-    init() {
+    private init() {
         #if DEBUG && os(macOS)
         // 没有开发者账号签名的 Mac 构建，每次重新编译后读钥匙串都会弹密码框，
         // 所以开发构建把凭证存在 App 沙盒里的一个文件中。正式构建用钥匙串。
@@ -115,6 +132,8 @@ final class AppModel {
         #endif
         if let saved = credentialStore.load() {
             activate(saved)
+        } else {
+            Log.app.notice("no saved credentials, starting at onboarding")
         }
         #if DEBUG
         if credentials == nil {
@@ -124,6 +143,7 @@ final class AppModel {
     }
 
     private func activate(_ credentials: Credentials) {
+        Log.app.notice("signed in: user \(credentials.userID, privacy: .public) device \(credentials.deviceID, privacy: .public) server \(credentials.serverURL.host() ?? "?", privacy: .public)")
         let client = APIClient(credentials: credentials)
         self.client = client
         self.credentials = credentials
@@ -134,6 +154,9 @@ final class AppModel {
         }
         self.learningStore = learningStore
         self.learning = learning
+        self.asks = AskModel(client: client, learning: learning) { [weak self] in
+            self?.signOut(revoke: false)
+        }
         learning.onChange = { snapshot in
             Task {
                 await Notifier.scheduleReviewReminders(items: snapshot.items)
@@ -169,6 +192,7 @@ final class AppModel {
         guard var next = credentials, next.serverURL != url else { return }
         next.serverURL = url
         _ = try await APIClient(credentials: next).devices()
+        Log.app.notice("server changed to \(url.host() ?? "?", privacy: .public)")
         try credentialStore.save(next)
         speaker.stop()
         activate(next)
@@ -177,6 +201,7 @@ final class AppModel {
     /// 退出这台设备：清掉本机的凭证和缓存，并尽量在服务端把这台设备移除。
     /// `revoke` 为 false 用于服务端已经不认这台设备的情况。
     func signOut(revoke: Bool = true) {
+        Log.app.notice("signing out (revoke: \(revoke))")
         let client = self.client
         let store = self.store
         let learningStore = self.learningStore
@@ -191,6 +216,7 @@ final class AppModel {
         self.client = nil
         self.store = nil
         self.learning = nil
+        self.asks = nil
         self.learningStore = nil
         self.credentials = nil
         self.recoveryCodeToShow = nil
@@ -207,13 +233,14 @@ final class AppModel {
         if ProcessInfo.processInfo.environment["DA_NOTIFY_ALWAYS"] == "1" { inFront = false }
         #endif
         do {
-            if try await Notifier.checkNewContent(client: client, userID: userID, notify: !inFront) > 0 {
-                arrivals += 1
-            }
+            let found = try await Notifier.checkNewContent(client: client, userID: userID, notify: !inFront)
+            Log.app.info("content check: \(found) new")
+            if found > 0 { arrivals += 1 }
         } catch APIError.signedOut {
             signOut(revoke: false)
         } catch {
             // 没网之类的，下次再问
+            Log.app.info("content check failed: \(String(describing: error), privacy: .public)")
         }
     }
 

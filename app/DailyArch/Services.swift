@@ -1,4 +1,5 @@
 import DailyArchKit
+import os
 import SwiftUI
 
 /// 学习数据在界面层的入口：持有一份快照给界面看，所有改动都经过它，改完自动同步。
@@ -50,9 +51,11 @@ final class LearningModel {
             syncError = nil
             lastSyncedAt = Date()
         } catch APIError.signedOut {
+            Log.sync.notice("sync: this device is no longer recognised, signing out")
             onSignedOut()
             return
         } catch {
+            Log.sync.error("sync failed: \(String(describing: error), privacy: .public)")
             syncError = (error as? APIError)?.message ?? error.localizedDescription
         }
         await refresh()
@@ -89,6 +92,20 @@ final class LearningModel {
 
     func record(_ kind: Activity.Kind, ref: String?, title: String?) async {
         await store.record(kind, ref: ref, title: title)
+        await changed()
+    }
+
+    // MARK: 划词提问
+
+    func ask(id: String) async -> AskThread? { await store.ask(id: id) }
+
+    func saveAsk(_ thread: AskThread) async {
+        await store.saveAsk(thread)
+        await changed()
+    }
+
+    func deleteAsk(id: String) async {
+        await store.deleteAsk(id: id)
         await changed()
     }
 

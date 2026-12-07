@@ -173,6 +173,78 @@ public struct Activity: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+/// 划词提问的一串：在正文里划出一段文字，就它向 AI 提问，后面可以接着追问。
+public struct AskThread: Codable, Identifiable, Hashable, Sendable {
+    public struct Message: Codable, Hashable, Sendable {
+        public enum Role: String, Codable, Sendable {
+            case user, assistant
+        }
+
+        public var role: Role
+        public var text: String
+        public var at: Date
+        /// 回答没传完就断了（只对 AI 的回答有意义）。
+        public var partial: Bool?
+
+        public init(role: Role, text: String, at: Date, partial: Bool? = nil) {
+            self.role = role
+            self.text = text
+            self.at = at
+            self.partial = partial
+        }
+    }
+
+    public var id: String
+    /// 所在的材料，如 `article:<id>`、`scene:<id>#<节>`。
+    public var ref: String
+    public var title: String?
+    /// 所在的那一段的标识（正文里每一段都有一个，全局唯一）。
+    public var segment: String
+    /// 划出的范围：那一段纯文本里的 UTF-16 偏移。
+    public var start: Int
+    public var end: Int
+    /// 划出的文字。
+    public var quote: String
+    /// 那一段的纯文本，提问时作为上下文发给 AI。
+    public var context: String?
+    public var messages: [Message]
+    public var createdAt: Date
+
+    public init(
+        id: String = UUID().uuidString.lowercased(), ref: String, title: String? = nil, segment: String,
+        start: Int, end: Int, quote: String, context: String? = nil, messages: [Message] = [], createdAt: Date
+    ) {
+        self.id = id
+        self.ref = ref
+        self.title = title
+        self.segment = segment
+        self.start = start
+        self.end = end
+        self.quote = quote
+        self.context = context
+        self.messages = messages
+        self.createdAt = createdAt
+    }
+
+    /// 一串里最多问几次。再多就该另起一串了（同步的每条记录有大小上限）。
+    public static let maxQuestions = 12
+
+    public var questionCount: Int { messages.reduce(0) { $0 + ($1.role == .user ? 1 : 0) } }
+
+    /// 最后一条是用户的提问，还没有回答（没发出去、被打断，或者 App 中途退出了）。
+    public var awaitingAnswer: Bool { messages.last?.role == .user }
+
+    /// 这段文字在正文里的位置。正文改过、原来的位置对不上时，按文字重新找一次；找不到返回 nil。
+    public func range(in plain: String) -> Range<Int>? {
+        let ns = plain as NSString
+        if start >= 0, end <= ns.length, start < end, ns.substring(with: NSRange(location: start, length: end - start)) == quote {
+            return start..<end
+        }
+        let found = ns.range(of: quote)
+        return found.location == NSNotFound ? nil : found.location..<(found.location + found.length)
+    }
+}
+
 /// 把时间取整到毫秒。所有学习数据的时间都先过它，保证存盘、上传、再下载回来还相等。
 public func roundedToMillis(_ date: Date) -> Date {
     Date(timeIntervalSince1970: Double(Int64((date.timeIntervalSince1970 * 1000).rounded()) * 1000) / 1_000_000)

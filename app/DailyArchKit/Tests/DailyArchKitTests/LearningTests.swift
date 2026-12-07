@@ -140,9 +140,12 @@ actor FakeSyncServer: SyncRemote {
     private var seq: Int64 = 0
     private(set) var calls = 0
     private var failNext = false
+    private var knowsAsks = true
     var pageSize = 500
 
     func failOnce() { failNext = true }
+    /// 装成还不认识「提问」这种记录的旧版服务端：带了它的那一批整批拒掉。
+    func setKnowsAsks(_ value: Bool) { knowsAsks = value }
     func setPageSize(_ n: Int) { pageSize = n }
     var count: Int { rows.count }
 
@@ -151,6 +154,9 @@ actor FakeSyncServer: SyncRemote {
         if failNext {
             failNext = false
             throw APIError.transport("offline")
+        }
+        if !knowsAsks, changes.contains(where: { $0.kind == "ask" }) {
+            throw APIError.server(status: 400, code: "validation_failed", message: "request body is invalid")
         }
         for change in changes {
             let key = "\(change.kind)/\(change.id)"

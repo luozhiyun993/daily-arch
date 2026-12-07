@@ -13,6 +13,7 @@ struct RootView: View {
             } else if let store = app.store, let credentials = app.credentials, let learning = app.learning {
                 MainView(store: store)
                     .environment(learning)
+                    .environment(app.asks)
                     .id(credentials.deviceID + credentials.serverURL.absoluteString) // 换了用户或服务器就整个重建
                     .task(id: credentials.deviceID + credentials.serverURL.absoluteString) {
                         _ = await Notifier.ensureAuthorized()
@@ -301,6 +302,15 @@ enum DebugHooks {
         if let text = ProcessInfo.processInfo.environment["DA_CHECK_SECONDS"], let value = Double(text), value >= 1 { return value }
         #endif
         return 15 * 60
+    }
+
+    /// DA_EXPAND_ASKS=1：正文里的提问全部展开显示（离屏截图时没法去点）。
+    static var expandAsks: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["DA_EXPAND_ASKS"] == "1"
+        #else
+        false
+        #endif
     }
 
     static var openFirstArticle: Bool {

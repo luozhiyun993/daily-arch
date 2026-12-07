@@ -43,6 +43,7 @@ extension MemoryItem: SyncValue { static let syncKind = "item" }
 extension ReviewLog: SyncValue { static let syncKind = "log" }
 extension ProgressMark: SyncValue { static let syncKind = "progress" }
 extension Activity: SyncValue { static let syncKind = "activity" }
+extension AskThread: SyncValue { static let syncKind = "ask" }
 
 /// 本地的一行：值 + 同步需要的状态。
 struct Stored<Value: SyncValue>: Codable, Sendable {
@@ -135,6 +136,8 @@ public struct LearningSnapshot: Sendable, Equatable {
     /// 已完成的进度目标。
     public var done: Set<String> = []
     public var activities: [Activity] = []
+    /// 划词提问，按所在的段落分组，每组里先问的在前。
+    public var asks: [String: [AskThread]] = [:]
     /// 今天待复盘的条数。
     public var dueCount = 0
     /// 还没传到服务端的改动数。
@@ -157,6 +160,8 @@ public actor LearningStore {
         var logs: [Stored<ReviewLog>] = []
         var progress: [Stored<ProgressMark>] = []
         var activities: [Stored<Activity>] = []
+        /// 旧版本存的文件里没有这一项。
+        var asks: [Stored<AskThread>]?
     }
 
     private var cursor: Int64 = 0
@@ -164,11 +169,14 @@ public actor LearningStore {
     private var logs = Table<ReviewLog>()
     private var progress = Table<ProgressMark>()
     private var activities = Table<Activity>()
+    private var asks = Table<AskThread>()
 
     private let fileURL: URL?
     private let clock: @Sendable () -> Date
     private let calendar: Calendar
     private var syncing = false
+    /// 服务端拒收提问串（旧版服务端不认识这种记录）。这次运行期间先不传它们，别的照常同步。
+    private var asksHeldBack = false
 
     /// `fileURL` 为 nil 时只存在内存里（测试用）。
     public init(fileURL: URL?, calendar: Calendar = .current, clock: @escaping @Sendable () -> Date = { Date() }) {
@@ -182,6 +190,7 @@ public actor LearningStore {
             logs = Table(saved.logs)
             progress = Table(saved.progress)
             activities = Table(saved.activities)
+            asks = Table(saved.asks ?? [])
         }
     }
 
@@ -197,7 +206,8 @@ public actor LearningStore {
         guard let fileURL else { return }
         let state = Persisted(
             cursor: cursor, items: Array(items.rows.values), logs: Array(logs.rows.values),
-            progress: Array(progress.rows.values), activities: Array(activities.rows.values))
+            progress: Array(progress.rows.values), activities: Array(activities.rows.values),
+            asks: Array(asks.rows.values))
         guard let data = try? ServerJSON.encode(state) else { return }
         try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -210,6 +220,7 @@ public actor LearningStore {
         logs = Table()
         progress = Table()
         activities = Table()
+        asks = Table()
         if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
     }
 
@@ -229,7 +240,10 @@ public actor LearningStore {
         }
         snap.done = Set(progress.live.lazy.filter(\.done).map(\.id))
         snap.activities = activities.live.sorted { ($0.at, $0.id) > ($1.at, $1.id) }
-        snap.pending = items.pending + logs.pending + progress.pending + activities.pending
+        for thread in asks.live.sorted(by: { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }) {
+            snap.asks[thread.segment, default: []].append(thread)
+        }
+        snap.pending = items.pending + logs.pending + progress.pending + activities.pending + asks.pending
         return snap
     }
 
@@ -317,6 +331,21 @@ public actor LearningStore {
         activities.put(Activity(id: id, day: day, kind: kind, ref: ref, title: title, at: time), at: time)
     }
 
+    // MARK: 划词提问
+
+    public func ask(id: String) -> AskThread? { asks.get(id) }
+
+    /// 新建或更新一串提问。
+    public func saveAsk(_ thread: AskThread) {
+        asks.put(thread, at: now())
+        save()
+    }
+
+    public func deleteAsk(id: String) {
+        asks.remove(id, at: now())
+        save()
+    }
+
     // MARK: 同步
 
     /// 把本地改动传上去，把服务端的改动拿下来。返回本地内容有没有因此变化。
@@ -335,13 +364,30 @@ public actor LearningStore {
             outgoing += try logs.outgoing(limit: batch - min(batch, outgoing.count))
             outgoing += try progress.outgoing(limit: batch - min(batch, outgoing.count))
             outgoing += try activities.outgoing(limit: batch - min(batch, outgoing.count))
+            // 提问串比别的记录大得多，一次少带几条，免得请求体超限
+            var askBatch = asksHeldBack ? [] : try asks.outgoing(limit: 10)
+            let others = outgoing
+            outgoing += askBatch
 
-            let result = try await remote.sync(since: cursor, changes: outgoing)
+            var result: SyncResult
+            do {
+                result = try await remote.sync(since: cursor, changes: outgoing)
+            } catch APIError.server(let status, let code, _) where status == 400 && code == "validation_failed" && !askBatch.isEmpty {
+                // 旧版服务端不认识「提问」这种记录，会把整批都拒掉。不能让它拖住记忆本和进度：
+                // 这次运行期间先不传提问串（它们留在本机，仍然标着没同步），下次启动再试。
+                Log.sync.notice("server rejected a batch with \(askBatch.count) asks; holding asks back until next launch")
+                asksHeldBack = true
+                askBatch = []
+                outgoing = others
+                result = try await remote.sync(since: cursor, changes: outgoing)
+            }
+            Log.sync.info("sync sent \(outgoing.count) received \(result.changes.count) cursor \(result.cursor) more \(result.more)")
 
             items.markClean(outgoing)
             logs.markClean(outgoing)
             progress.markClean(outgoing)
             activities.markClean(outgoing)
+            asks.markClean(outgoing)
             for change in result.changes {
                 let applied: Bool
                 switch change.kind {
@@ -349,13 +395,14 @@ public actor LearningStore {
                 case ReviewLog.syncKind: applied = logs.apply(change)
                 case ProgressMark.syncKind: applied = progress.apply(change)
                 case Activity.syncKind: applied = activities.apply(change)
+                case AskThread.syncKind: applied = asks.apply(change)
                 default: applied = false // 更新的版本加的类型，这一版不认识
                 }
                 changed = changed || applied
             }
             cursor = result.cursor
             save()
-            if !result.more, outgoing.count < batch { break }
+            if !result.more, outgoing.count < batch, askBatch.count < 10 { break }
         }
         return changed
     }

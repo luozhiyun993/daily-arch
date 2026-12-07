@@ -21,6 +21,7 @@
 		4BE7154C7F00D9499F0610AF /* Face.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36FECFDB33624FD659552F4A /* Face.swift */; };
 		4D4C7EBDD7896243746D8427 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3316586028D874449CA64916 /* RootView.swift */; };
 		4D76366813444B20618234C6 /* Newsreader-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = 2D4898FDE80DD9E7485C27F3 /* Newsreader-OFL.txt */; };
+		5F6BCDB7B606451F8B8B10E2 /* Asks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B2A552DA258ACD5A702C689 /* Asks.swift */; };
 		6FC7E8C1DC0D49F6736D9984 /* SceneViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5178A7CE9457BFB254695DD /* SceneViews.swift */; };
 		707B49FC6F13903FD9E40E20 /* OnboardingFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B314DC255150BAAE839857EC /* OnboardingFlowTests.swift */; };
 		723A0BD57C62AF9D0448A3D8 /* Newsreader.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 4611C315FED9B35FAD62D577 /* Newsreader.ttf */; };
@@ -35,6 +36,7 @@
 		884F0102A6F1F0B4FD0CD48B /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4712E3AC64A3B5DA6661DF24 /* Theme.swift */; };
 		895D7163204B43B832A20499 /* MeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E627755C812856B550CFAEE /* MeViews.swift */; };
 		8EF20BD15DB7EF148B3AAB9B /* WidgetShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = B15FF4BEA5DD39E0B92E670F /* WidgetShare.swift */; };
+		9B4421CAEABAF378B329368D /* AskViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7628985B8286571C6264456E /* AskViews.swift */; };
 		A4B14F09B32A2AAFB8156A0D /* JetBrainsMonoNL-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 107044B18EA2CCD3D1A460BC /* JetBrainsMonoNL-Medium.ttf */; };
 		A7FFC29B05190DCF2EB2525C /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4712E3AC64A3B5DA6661DF24 /* Theme.swift */; };
 		B9E44623AB8B3A001E1D3EBF /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 80306B5EFA6BED264F54D535 /* Assets.xcassets */; };
@@ -110,8 +112,10 @@
 		599E43E94131E904AB9F6BA7 /* JetBrainsMonoNL-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "JetBrainsMonoNL-Regular.ttf"; sourceTree = "<group>"; };
 		60D7EB1BE22F4F216F970703 /* KokoroKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = KokoroKit; path = KokoroKit; sourceTree = SOURCE_ROOT; };
 		74051E3149FBD546399CFB63 /* DailyArchUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = DailyArchUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		7628985B8286571C6264456E /* AskViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskViews.swift; sourceTree = "<group>"; };
 		7A8C4E6339EED03DE09C2EF2 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
 		80306B5EFA6BED264F54D535 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		8B2A552DA258ACD5A702C689 /* Asks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Asks.swift; sourceTree = "<group>"; };
 		A43A9E4F6DF98472AAA18CC5 /* DailyArchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyArchApp.swift; sourceTree = "<group>"; };
 		B15FF4BEA5DD39E0B92E670F /* WidgetShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetShare.swift; sourceTree = "<group>"; };
 		B314DC255150BAAE839857EC /* OnboardingFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingFlowTests.swift; sourceTree = "<group>"; };
@@ -177,6 +181,7 @@
 		A4F339C38581B5556B5A3848 /* DailyArch */ = {
 			isa = PBXGroup;
 			children = (
+				8B2A552DA258ACD5A702C689 /* Asks.swift */,
 				80306B5EFA6BED264F54D535 /* Assets.xcassets */,
 				A43A9E4F6DF98472AAA18CC5 /* DailyArchApp.swift */,
 				513531B7E4F198D9C1EC9051 /* DebugSnapshot.swift */,
@@ -229,6 +234,7 @@
 		D9D58B3CEBE4A2FB406155A9 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				7628985B8286571C6264456E /* AskViews.swift */,
 				20AC7121D1745875368384DE /* BlockViews.swift */,
 				C64BC5F0E26C8474646CB2E2 /* DailyView.swift */,
 				23C56D18C42241E74EF871EB /* EnglishText.swift */,
@@ -433,6 +439,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				9B4421CAEABAF378B329368D /* AskViews.swift in Sources */,
+				5F6BCDB7B606451F8B8B10E2 /* Asks.swift in Sources */,
 				72F790DF0246AFB9E74AF202 /* BlockViews.swift in Sources */,
 				22F5E5220E063078556EB2E2 /* DailyArchApp.swift in Sources */,
 				11519AA66B41204E153ED9CC /* DailyView.swift in Sources */,
@@ -548,7 +556,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -568,7 +576,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -651,7 +659,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -665,7 +673,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.2.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
