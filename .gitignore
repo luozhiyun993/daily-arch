@@ -12,3 +12,5 @@ DerivedData/
 # 按 app/README 构建正式版时的输出目录
 /app/build/
 /app/build-ios/
+# 交接文档只留在本机：里面有部署和本机环境的细节，不进公开仓库
+/HANDOFF.md

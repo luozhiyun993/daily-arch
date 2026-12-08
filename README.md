@@ -21,7 +21,6 @@
 - [skills/daily-arch-push/](skills/daily-arch-push/)：给 Agent 用的推送 Skill，同时是内容格式的唯一定义
 - [server/](server/)：服务端（Go + PostgreSQL），怎么跑见里面的 README
 - [app/](app/)：iOS 和 macOS App（SwiftUI），怎么跑见里面的 README
-- [HANDOFF.md](HANDOFF.md)：交接与待办
 
 ## 状态
 
