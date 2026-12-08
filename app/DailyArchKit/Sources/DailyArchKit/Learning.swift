@@ -185,12 +185,22 @@ public struct AskThread: Codable, Identifiable, Hashable, Sendable {
         public var at: Date
         /// 回答没传完就断了（只对 AI 的回答有意义）。
         public var partial: Bool?
+        /// 这一条不是提问，是用户自己写的英文回答，要 AI 按这几条要求来改（只对用户的消息有意义）。
+        /// 存的是发出时的要求原文：之后在设置里改了要求，已经问过的不跟着变。
+        public var presets: [AskPreset]?
 
-        public init(role: Role, text: String, at: Date, partial: Bool? = nil) {
+        public init(role: Role, text: String, at: Date, partial: Bool? = nil, presets: [AskPreset]? = nil) {
             self.role = role
             self.text = text
             self.at = at
             self.partial = partial
+            self.presets = presets
+        }
+
+        /// 发给 AI 的内容：提问就是原文；自己写的回答要连同要求一起拼好。
+        public var prompt: String {
+            guard role == .user, let presets, !presets.isEmpty else { return text }
+            return AskPreset.compose(answer: text, presets: presets)
         }
     }
 

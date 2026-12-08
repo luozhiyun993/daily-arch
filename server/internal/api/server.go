@@ -106,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/push/scene", s.agent(func(w http.ResponseWriter, r *http.Request, t store.APIToken) {
 		s.pushScene(w, r, t, false)
 	}))
+	mux.Handle("GET /v1/push/scenes", s.agent(s.pushedScenes))
 	mux.Handle("POST /v1/push/validate", s.agent(s.validate))
 	mux.Handle("DELETE /v1/push/{id}", s.agent(s.deletePush))
 

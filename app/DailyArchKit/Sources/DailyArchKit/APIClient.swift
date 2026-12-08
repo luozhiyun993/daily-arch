@@ -550,10 +550,14 @@ public struct AskRequest: Encodable, Sendable {
             let role = message.role.rawValue
             if messages.last?.role == role {
                 // 连着两条同一方的（上一问没等到回答）：合成一条，保持一问一答交替
-                messages[messages.count - 1].content += "\n" + message.text
+                messages[messages.count - 1].content += "\n" + message.prompt
             } else {
-                messages.append(Message(role: role, content: message.text))
+                messages.append(Message(role: role, content: message.prompt))
             }
+        }
+        // 服务端对一条提问有长度上限（2000 字）
+        for index in messages.indices where messages[index].role == "user" {
+            messages[index].content = String(messages[index].content.prefix(2000))
         }
         // 服务端对每一项有长度上限，超出的截掉，不让整个请求被拒
         self.init(

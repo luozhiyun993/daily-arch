@@ -126,8 +126,16 @@ private struct AskCard: View {
     let thread: AskThread
 
     @Environment(AskModel.self) private var asks
-    @State private var followUp = ""
     @State private var confirmingDelete = false
+
+    private var source: TextOrigin { TextOrigin(ref: thread.ref, title: thread.title) }
+
+    /// 第 `index` 条回答之前，用户要改的那段自己写的话；那一条是普通提问时没有。
+    private func revised(before index: Int) -> String? {
+        guard index > 0, index <= thread.messages.count else { return nil }
+        let question = thread.messages[index - 1]
+        return question.role == .user && question.presets != nil ? question.text : nil
+    }
 
     var body: some View {
         let answering = asks.isAnswering(thread.id)
@@ -148,23 +156,27 @@ private struct AskCard: View {
             .accessibilityLabel("更多")
             AskIconButton(symbol: "chevron.up", label: "收起") { asks.toggle(thread.id) }
         } content: {
-            ForEach(Array(thread.messages.enumerated()), id: \.offset) { _, message in
+            ForEach(Array(thread.messages.enumerated()), id: \.offset) { index, message in
                 switch message.role {
-                case .user: QuestionBubble(text: message.text)
-                case .assistant: AnswerView(text: message.text, talking: false)
+                case .user: QuestionBubble(message: message)
+                case .assistant:
+                    AnswerView(
+                        text: message.text, talking: false, speakID: "ask-\(thread.id)-\(index)",
+                        source: source, mine: revised(before: index))
                 }
             }
             if let partial = asks.streaming[thread.id] {
-                AnswerView(text: partial, talking: true)
+                AnswerView(
+                    text: partial, talking: true, speakID: "ask-\(thread.id)-live",
+                    source: source, mine: revised(before: thread.messages.count))
             }
             status(answering: answering)
             if answering {
                 Button("停止") { asks.stop(thread.id) }
                     .buttonStyle(PillButtonStyle(compact: true))
             } else if asks.canFollowUp(thread) {
-                AskField(text: $followUp, prompt: "接着问…") {
-                    asks.followUp(thread, followUp)
-                    followUp = ""
+                AskComposer(askPrompt: "接着问…", startRevising: thread.messages.last { $0.role == .user }?.presets != nil) { text, presets in
+                    asks.followUp(thread, text, presets: presets)
                 }
             } else {
                 Text("这一串已经问了 \(thread.questionCount) 次。想继续的话，重新划一次再问。")
@@ -204,17 +216,20 @@ private struct AskCard: View {
     }
 
     private var transcript: String {
-        (["> " + thread.quote] + thread.messages.map { ($0.role == .user ? "问：" : "答：") + $0.text })
-            .joined(separator: "\n\n")
+        (["> " + thread.quote] + thread.messages.map { message -> String in
+            guard message.role == .user else { return "答：" + message.text }
+            guard let presets = message.presets, !presets.isEmpty else { return "问：" + message.text }
+            return "我写的（\(presets.map(\.title).joined(separator: "、"))）：" + message.text
+        })
+        .joined(separator: "\n\n")
     }
 }
 
-/// 还没发出第一问：几个常问的问题，和一个输入框。
+/// 还没发出第一问：几个常问的问题，和输入区。
 private struct AskDraftCard: View {
     let draft: AskModel.Draft
 
     @Environment(AskModel.self) private var asks
-    @State private var question = ""
 
     /// 常问的问题。划的是一个词还是一段话，问法不一样。
     private var suggestions: [String] {
@@ -227,89 +242,239 @@ private struct AskDraftCard: View {
         AskFrame(quote: draft.quote) {
             AskIconButton(symbol: "xmark", label: "不问了") { asks.cancelDraft() }
         } content: {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(suggestions, id: \.self) { text in
-                    Button(text) { asks.send(text) }
-                        .buttonStyle(PillButtonStyle(compact: true))
-                }
-            }
-            AskField(text: $question, prompt: "问点什么…", focusOnAppear: true) {
-                asks.send(question)
+            AskComposer(suggestions: suggestions, askPrompt: "问点什么…", focusOnAppear: true) { text, presets in
+                asks.send(text, presets: presets)
             }
         }
     }
 }
 
-/// 输入框 + 发送。
-private struct AskField: View {
+/// 输入区，分两档。「问它」：提问，新提问时上面有几个常问的问题。
+/// 「改我的回答」：用英文写下自己的回答，勾几条要求（在「我的 › 提问预设」里改），让 AI 照着改。
+private struct AskComposer: View {
+    var suggestions: [String] = []
+    let askPrompt: String
+    var focusOnAppear = false
+    let send: (String, [AskPreset]?) -> Void
+
+    @State private var revising: Bool
+    @State private var text = ""
+    @AppStorage(AskPreset.storageKey) private var presetData = Data()
+    @AppStorage(AskPreset.selectionKey) private var selectionRaw = AskPreset.defaultSelection.joined(separator: ",")
+
+    init(suggestions: [String] = [], askPrompt: String, focusOnAppear: Bool = false, startRevising: Bool = false,
+         send: @escaping (String, [AskPreset]?) -> Void) {
+        self.suggestions = suggestions
+        self.askPrompt = askPrompt
+        self.focusOnAppear = focusOnAppear
+        self.send = send
+        _revising = State(initialValue: startRevising)
+    }
+
+    private var presets: [AskPreset] { AskPreset.decode(presetData) }
+    private var selected: Set<String> { Set(selectionRaw.split(separator: ",").map(String.init)) }
+    private var chosen: [AskPreset] { presets.filter { selected.contains($0.id) } }
+
+    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var tooLong: Bool { revising && trimmed.count > AskPreset.maxAnswer }
+    private var ready: Bool { !trimmed.isEmpty && (!revising || (!chosen.isEmpty && !tooLong)) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("方式", selection: $revising) {
+                Text("问它").tag(false)
+                Text("改我的回答").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .accessibilityIdentifier("ask-mode")
+
+            if !revising, !suggestions.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(suggestions, id: \.self) { text in
+                        Button(text) { send(text, nil) }
+                            .buttonStyle(PillButtonStyle(compact: true))
+                    }
+                }
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                AskInput(
+                    text: $text, prompt: revising ? "用英文写下你的回答…" : askPrompt,
+                    english: revising, focusOnAppear: focusOnAppear, submit: submit)
+                if !revising { sendButton }
+            }
+            if revising {
+                if tooLong {
+                    hint("太长了（\(trimmed.count) / \(AskPreset.maxAnswer) 字），删掉一些再发。")
+                } else if presets.isEmpty {
+                    hint("还没有可选的要求。到「我的 › 提问预设」里加一条。")
+                } else if chosen.isEmpty {
+                    hint("至少选一条，告诉它怎么改。")
+                }
+                HStack(alignment: .bottom, spacing: 8) {
+                    FlowLayout(spacing: 6) {
+                        ForEach(presets) { preset in
+                            let on = selected.contains(preset.id)
+                            Button { toggle(preset.id) } label: {
+                                HStack(spacing: 4) {
+                                    if on { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)) }
+                                    Text(preset.title)
+                                }
+                            }
+                            .buttonStyle(PillButtonStyle(primary: on, compact: true))
+                            .accessibilityLabel(preset.title)
+                            .accessibilityValue(on ? "已选" : "未选")
+                            .accessibilityHint(preset.prompt)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    sendButton
+                }
+            }
+        }
+    }
+
+    private func hint(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(Palette.clayText)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var sendButton: some View {
+        Button(action: submit) {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(Palette.ivory)
+                .frame(width: 34, height: 34)
+                .background(Palette.ink, in: Circle())
+                .opacity(ready ? 1 : 0.3)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!ready)
+        .accessibilityLabel("发送")
+        .accessibilityIdentifier("ask-send")
+    }
+
+    private func submit() {
+        guard ready else { return }
+        send(trimmed, revising ? chosen : nil)
+        text = ""
+    }
+
+    private func toggle(_ id: String) {
+        var next = selected
+        if next.contains(id) { next.remove(id) } else { next.insert(id) }
+        // 按列表里的顺序存；已经不在列表里的顺手清掉
+        selectionRaw = presets.map(\.id).filter(next.contains).joined(separator: ",")
+    }
+}
+
+/// 输入框。
+private struct AskInput: View {
     @Binding var text: String
     let prompt: String
+    /// 写的是英文（自己的回答）：用等宽字体，多留几行。
+    var english = false
     var focusOnAppear = false
-    let send: () -> Void
+    let submit: () -> Void
 
     @FocusState private var focused: Bool
     @Environment(AskModel.self) private var asks: AskModel?
 
-    private var ready: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-
     var body: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField(prompt, text: $text, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.system(size: 14))
-                .lineLimit(1...4)
-                .focused($focused)
-                .submitLabel(.send)
-                .onSubmit { if ready { send() } }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .frame(minHeight: 34)
-                .background(Palette.card, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: 17, style: .continuous).strokeBorder(Palette.hairline) }
-                .accessibilityLabel(prompt)
-            Button(action: send) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(Palette.ivory)
-                    .frame(width: 34, height: 34)
-                    .background(Palette.ink, in: Circle())
-                    .opacity(ready ? 1 : 0.3)
-                    .contentShape(Circle())
+        TextField(prompt, text: $text, axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(english ? .mono(13) : .system(size: 14))
+            .lineSpacing(english ? 4 : 0)
+            .lineLimit(english ? 3...8 : 1...4)
+            .focused($focused)
+            .submitLabel(.send)
+            .onSubmit(submit)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .frame(minHeight: 34)
+            .background(Palette.card, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 17, style: .continuous).strokeBorder(Palette.hairline) }
+            .accessibilityLabel(prompt)
+            .accessibilityIdentifier("ask-input")
+            .onChange(of: focused) { asks?.typing = focused }
+            .onDisappear { if focused { asks?.typing = false } }
+            .onAppear {
+                guard focusOnAppear else { return }
+                // 卡片刚插进来时立刻要焦点，系统有时不认；晚一拍
+                Task {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    focused = true
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(!ready)
-            .accessibilityLabel("发送")
-            .accessibilityIdentifier("ask-send")
-        }
-        .onChange(of: focused) { asks?.typing = focused }
-        .onDisappear { if focused { asks?.typing = false } }
-        .onAppear {
-            guard focusOnAppear else { return }
-            // 卡片刚插进来时立刻要焦点，系统有时不认；晚一拍
-            Task {
-                try? await Task.sleep(for: .milliseconds(150))
-                focused = true
-            }
-        }
     }
 }
 
+/// 一行放不下就折到下一行的排列，用来放那几条可以勾选的要求。
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(subviews, width: proposal.width ?? .infinity)
+        return CGSize(width: rows.width, height: rows.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let rows = arrange(subviews, width: bounds.width)
+        for (subview, origin) in zip(subviews, rows.origins) {
+            subview.place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: .unspecified)
+        }
+    }
+
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> (origins: [CGPoint], width: CGFloat, height: CGFloat) {
+        var origins: [CGPoint] = []
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, widest: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            origins.append(CGPoint(x: x, y: y))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+            widest = max(widest, x - spacing)
+        }
+        return (origins, widest, y + rowHeight)
+    }
+}
+
+/// 用户的一条：提问，或者自己写的英文回答（下面标着要 AI 怎么改）。
 private struct QuestionBubble: View {
-    let text: String
+    let message: AskThread.Message
 
     var body: some View {
-        Text(text)
-            .font(.system(size: 14))
-            .foregroundStyle(Palette.ink)
-            .lineSpacing(3)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(Palette.bubble, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.leading, 36)
-            .textSelection(.enabled)
-            .accessibilityLabel("问：\(text)")
+        let presets = message.presets ?? []
+        VStack(alignment: .trailing, spacing: 3) {
+            Text(message.text)
+                .font(presets.isEmpty ? .system(size: 14) : .mono(13))
+                .foregroundStyle(Palette.ink)
+                .lineSpacing(presets.isEmpty ? 3 : 4)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Palette.bubble, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            if !presets.isEmpty {
+                Text(presets.map(\.title).joined(separator: " · "))
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 36)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(presets.isEmpty
+            ? "问：\(message.text)"
+            : "我写的：\(message.text)。要求：\(presets.map(\.title).joined(separator: "、"))")
     }
 }
 
@@ -317,6 +482,10 @@ private struct QuestionBubble: View {
 private struct AnswerView: View {
     let text: String
     let talking: Bool
+    let speakID: String
+    let source: TextOrigin
+    /// 这条回答改的是用户自己写的哪段话。普通提问的回答没有。
+    let mine: String?
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -328,68 +497,102 @@ private struct AnswerView: View {
                     .frame(height: 20)
                     .accessibilityLabel("正在回答")
             } else {
-                AnswerText(text: text)
+                AnswerText(text: text, live: talking, speakID: speakID, source: source, mine: mine)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// 把回答里的简单标记排出来：加粗、行内代码、列表。别的标记按原样显示。
+/// 把回答排出来：加粗、行内代码、列表；以「> 」开头的英文句子单独成块，可以朗读、复制、加入复盘。
+/// 别的标记按原样显示。
 struct AnswerText: View {
     let text: String
-
-    struct Line: Equatable {
-        var marker: String?
-        var content: AttributedString
-    }
+    /// 还在往外蹦字：句子可能没写完，先不给操作按钮。
+    var live = false
+    var speakID = "answer"
+    var source = TextOrigin()
+    var mine: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(Self.lines(text).enumerated()), id: \.offset) { _, line in
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if let marker = line.marker {
-                        Text(marker)
-                            .font(.system(size: 14).monospacedDigit())
-                            .foregroundStyle(Palette.clayText)
+            ForEach(Array(AskAnswerLine.parse(text).enumerated()), id: \.offset) { index, line in
+                switch line {
+                case .english(let sentence):
+                    AnswerSentence(
+                        text: sentence, speakID: "\(speakID)-\(index)", source: source, mine: mine, live: live)
+                        .padding(.vertical, 2)
+                case .text(let marker, let content, let heading):
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let marker {
+                            Text(marker)
+                                .font(.system(size: 14).monospacedDigit())
+                                .foregroundStyle(Palette.clayText)
+                        }
+                        Text(Self.styled(content, heading: heading))
+                            .font(.system(size: 14))
+                            .lineSpacing(4)
+                            .foregroundStyle(Palette.ink)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    Text(line.content)
-                        .font(.system(size: 14))
-                        .lineSpacing(4)
-                        .foregroundStyle(Palette.ink)
-                        .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .combine)
                 }
             }
         }
         .textSelection(.enabled)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("答：\(text)")
     }
 
-    static func lines(_ text: String) -> [Line] {
-        var out: [Line] = []
-        for raw in text.split(whereSeparator: \.isNewline) {
-            var line = raw.trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty else { continue }
-            var marker: String?
-            var heading = false
-            if let match = line.firstMatch(of: #/^[-*•]\s+/#) {
-                marker = "•"
-                line.removeSubrange(match.range)
-            } else if let match = line.firstMatch(of: #/^(\d{1,2})[.)、]\s*/#) {
-                marker = "\(match.1)."
-                line.removeSubrange(match.range)
-            } else if let match = line.firstMatch(of: #/^\#{1,6}\s+/#) {
-                heading = true
-                line.removeSubrange(match.range)
+    static func styled(_ line: String, heading: Bool) -> AttributedString {
+        var content = (try? AttributedString(
+            markdown: line,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)))
+            ?? AttributedString(line)
+        if heading { content.inlinePresentationIntent = .stronglyEmphasized }
+        return content
+    }
+}
+
+/// 回答里的一句英文：改好的句子或例句。可以直接收进记忆本。
+private struct AnswerSentence: View {
+    let text: String
+    let speakID: String
+    let source: TextOrigin
+    let mine: String?
+    let live: Bool
+
+    @Environment(LearningModel.self) private var learning
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(text)
+                .font(.mono(14))
+                .lineSpacing(5)
+                .foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(text)
+            if !live {
+                HStack(spacing: 8) {
+                    let saved = learning.snapshot.isSaved(.sentence, text)
+                    Button(saved ? "已加入" : "加入复盘") { Task { await save() } }
+                        .buttonStyle(PillButtonStyle(primary: !saved, compact: true))
+                        .disabled(saved)
+                    Button("复制") { copyToPasteboard(text) }
+                        .buttonStyle(PillButtonStyle(compact: true))
+                    Spacer(minLength: 4)
+                    SpeakButton(text: text, id: speakID)
+                }
             }
-            var content = (try? AttributedString(
-                markdown: line,
-                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)))
-                ?? AttributedString(line)
-            if heading { content.inlinePresentationIntent = .stronglyEmphasized }
-            out.append(Line(marker: marker, content: content))
         }
-        return out
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.hairline) }
+    }
+
+    private func save() async {
+        await learning.add(MemoryItem(
+            type: .sentence, text: text, origin: .manual, sourceRef: source.ref,
+            sourceTitle: source.title ?? "AI 的回答", note: mine.map { "我原来写的：\($0)" }, createdAt: Date()))
     }
 }

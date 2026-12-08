@@ -117,6 +117,7 @@ struct ReaderView: View {
                 .accessibilityLabel("字号")
             }
         }
+        .addToNotebookToolbar(source: origin)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Palette.card, for: .navigationBar)

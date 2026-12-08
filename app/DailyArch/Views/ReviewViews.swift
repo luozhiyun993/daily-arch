@@ -42,7 +42,6 @@ struct ReviewHome: View {
     @State private var filter = MemoryItem.Kind.word
     @State private var query = ""
     @State private var session: ReviewSession?
-    @State private var adding = false
     @State private var detail: MemoryItem?
     @State private var newCount = 0
 
@@ -62,9 +61,7 @@ struct ReviewHome: View {
                 HStack(alignment: .bottom) {
                     Text("复盘").font(.serif(30))
                     Spacer()
-                    Button { adding = true } label: { Image(systemName: "plus") }
-                        .buttonStyle(PillButtonStyle(square: true))
-                        .accessibilityLabel("手动添加")
+                    AddToNotebookButton()
                 }
                 dueCard
                 notebook
@@ -77,7 +74,6 @@ struct ReviewHome: View {
         }
         .background(Palette.ivory)
         .task(id: learning.snapshot.items.count) { newCount = await learning.newItems().count }
-        .sheet(isPresented: $adding) { AddItemSheet() }
         .sheet(item: $detail) { item in ItemDetailSheet(itemID: item.id) }
         #if os(iOS)
         .fullScreenCover(item: $session) { ReviewSessionView(session: $0) }
@@ -469,13 +465,55 @@ struct SheetScaffold<Content: View>: View {
     }
 }
 
+/// 「添加到记忆本」的入口：一个加号，点了出手动添加的表单。用在每日、实战、复盘的标题右边。
+struct AddToNotebookButton: View {
+    @State private var adding = false
+
+    var body: some View {
+        Button { adding = true } label: { Image(systemName: "plus") }
+            .buttonStyle(PillButtonStyle(square: true))
+            .accessibilityLabel("添加到记忆本")
+            .accessibilityIdentifier("add-to-notebook")
+            .help("添加到记忆本")
+            .sheet(isPresented: $adding) { AddItemSheet() }
+    }
+}
+
+/// 同一个入口放在导航栏里：日读、实战的项目页和一节。表单带着当前这篇内容作为来源。
+private struct AddToNotebookToolbar: ViewModifier {
+    let source: TextOrigin
+    @State private var adding = false
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { adding = true } label: { Image(systemName: "plus") }
+                        .accessibilityLabel("添加到记忆本")
+                        .accessibilityIdentifier("add-to-notebook")
+                        .help("添加到记忆本")
+                }
+            }
+            .sheet(isPresented: $adding) { AddItemSheet(source: source) }
+    }
+}
+
+extension View {
+    func addToNotebookToolbar(source: TextOrigin) -> some View { modifier(AddToNotebookToolbar(source: source)) }
+}
+
 /// 手动添加：单词会自动从词典带出音标和释义，可以改。
+/// 在一篇日读或实战的一节里打开时带着来源，默认记句子；来源可以去掉。
 struct AddItemSheet: View {
+    /// 从哪里打开的。复盘、每日和实战的首页不带。
+    var source: TextOrigin?
+
     @Environment(AppModel.self) private var app
     @Environment(LearningModel.self) private var learning
     @Environment(\.dismiss) private var dismiss
 
-    @State private var type = MemoryItem.Kind.word
+    @State private var type: MemoryItem.Kind
+    @State private var keepSource = true
     @State private var text = ""
     @State private var meaning = ""
     @State private var phonetic = ""
@@ -485,8 +523,18 @@ struct AddItemSheet: View {
     @State private var hint: String?
     @State private var lookedUp = ""
 
+    init(source: TextOrigin? = nil) {
+        self.source = source
+        _type = State(initialValue: source == nil ? .word : .sentence)
+    }
+
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var duplicate: Bool { learning.snapshot.isSaved(type, trimmed) }
+    /// 要记下的来源：有标题、用户也没去掉时才算。
+    private var keptSource: TextOrigin? {
+        guard keepSource, let source, source.title?.isEmpty == false else { return nil }
+        return source
+    }
 
     var body: some View {
         SheetScaffold(title: "添加到记忆本") {
@@ -513,6 +561,32 @@ struct AddItemSheet: View {
                 LabeledField(title: "例句（可不填）", text: $example, mono: true, multiline: true)
             }
             LabeledField(title: "笔记（可不填）", text: $note, multiline: true)
+
+            if let kept = keptSource, let title = kept.title {
+                HStack(spacing: 10) {
+                    Text("来源").font(.system(size: 12)).foregroundStyle(Palette.secondary)
+                    Spacer(minLength: 8)
+                    HStack(spacing: 2) {
+                        Text(title)
+                            .font(.system(size: 12))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Button { keepSource = false } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(Palette.secondary)
+                                .frame(width: 26, height: 26)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("不记来源")
+                    }
+                    .padding(.leading, 8)
+                    .background(Palette.bubble, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("add-source")
+            }
 
             if duplicate {
                 Text("记忆本里已经有这一条了。").font(.system(size: 12)).foregroundStyle(Palette.clayText)
@@ -550,7 +624,8 @@ struct AddItemSheet: View {
         if type == .word, lookedUp != trimmed, meaning.isEmpty { await lookUp() }
         await learning.add(MemoryItem(
             type: type, text: trimmed, meaning: optional(meaning), phonetic: type == .word ? optional(phonetic) : nil,
-            origin: .manual, sourceTitle: "自己添加", note: optional(note), example: optional(example),
+            origin: .manual, sourceRef: keptSource?.ref, sourceTitle: keptSource?.title ?? "自己添加",
+            note: optional(note), example: optional(example),
             forms: type == .word ? Array(Set((forms ?? []) + [trimmed.lowercased()])).sorted() : nil,
             createdAt: Date()))
         dismiss()

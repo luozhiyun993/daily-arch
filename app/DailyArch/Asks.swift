@@ -47,15 +47,15 @@ final class AskModel {
 
     func cancelDraft() { draft = nil }
 
-    /// 发出第一问：建一串新的，开始等回答。
-    func send(_ question: String) {
+    /// 发出第一问：建一串新的，开始等回答。`presets` 不为空时，这一条是用户自己写的英文回答，要 AI 按这几条要求改。
+    func send(_ question: String, presets: [AskPreset]? = nil) {
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let draft, !text.isEmpty else { return }
         let now = roundedToMillis(Date())
         let thread = AskThread(
             ref: draft.ref, title: draft.title, segment: draft.segment,
             start: draft.range.lowerBound, end: draft.range.upperBound, quote: draft.quote, context: draft.context,
-            messages: [.init(role: .user, text: text, at: now)], createdAt: now)
+            messages: [.init(role: .user, text: text, at: now, presets: Self.chosen(presets))], createdAt: now)
         self.draft = nil
         expanded.insert(thread.id)
         Task {
@@ -75,15 +75,20 @@ final class AskModel {
         thread.questionCount < AskThread.maxQuestions && !isAnswering(thread.id)
     }
 
-    func followUp(_ thread: AskThread, _ question: String) {
+    func followUp(_ thread: AskThread, _ question: String, presets: [AskPreset]? = nil) {
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, canFollowUp(thread) else { return }
         var next = thread
-        next.messages.append(.init(role: .user, text: text, at: roundedToMillis(Date())))
+        next.messages.append(.init(role: .user, text: text, at: roundedToMillis(Date()), presets: Self.chosen(presets)))
         Task {
             await learning.saveAsk(next)
             answer(next)
         }
+    }
+
+    private static func chosen(_ presets: [AskPreset]?) -> [AskPreset]? {
+        guard let presets, !presets.isEmpty else { return nil }
+        return presets
     }
 
     /// 重新回答最后一问：没回答完的那半截丢掉。

@@ -151,6 +151,7 @@ struct DailyThread: View {
                     .buttonStyle(PillButtonStyle(square: true))
                     .disabled(model.isToday)
                     .accessibilityLabel("后一天")
+                AddToNotebookButton()
             }
         }
     }

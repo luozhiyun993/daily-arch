@@ -48,6 +48,105 @@ final class AskThreadTests: XCTestCase {
     }
 }
 
+final class AskPresetTests: XCTestCase {
+    private let mine = "We can use a counter to make keys, and encode it by base 62."
+
+    func testRevisingSendsTheAnswerWithItsRequirements() throws {
+        var t = thread()
+        let at = t.createdAt
+        let chosen = Array(AskPreset.builtIn.prefix(2))
+        t.messages = [.init(role: .user, text: mine, at: at, presets: chosen)]
+        let content = try XCTUnwrap(AskRequest(thread: t, level: "B1").messages.first?.content)
+        XCTAssertTrue(content.contains("<<<\n\(mine)\n>>>"))
+        XCTAssertTrue(content.contains("1. \(chosen[0].prompt)"))
+        XCTAssertTrue(content.contains("2. \(chosen[1].prompt)"))
+        XCTAssertTrue(content.contains("以「> 」开头"))
+        XCTAssertFalse(content.contains(AskPreset.builtIn[2].prompt))
+        // 卡片上显示的还是用户自己写的那句
+        XCTAssertEqual(t.messages[0].text, mine)
+
+        // 接着追问一句普通的问题：原样发
+        t.messages.append(.init(role: .assistant, text: "> We can generate keys from a counter.", at: at))
+        t.messages.append(.init(role: .user, text: "generate 和 make 差在哪？", at: at))
+        let next = AskRequest(thread: t, level: nil)
+        XCTAssertEqual(next.messages.map(\.role), ["user", "assistant", "user"])
+        XCTAssertEqual(next.messages[0].content, content)
+        XCTAssertEqual(next.messages[2].content, "generate 和 make 差在哪？")
+    }
+
+    func testRequestStaysWithinTheServersLimit() {
+        var t = thread()
+        let wordy = (0..<AskPreset.maxCount).map {
+            AskPreset(id: "p\($0)", title: "要求", prompt: String(repeating: "改", count: AskPreset.maxPrompt))
+        }
+        t.messages = [.init(role: .user, text: String(repeating: "a", count: 5000), at: t.createdAt, presets: wordy)]
+        let content = AskRequest(thread: t, level: nil).messages[0].content
+        XCTAssertLessThanOrEqual(content.count, 2000)
+        // 写得太长时截的是回答，要求和格式说明都还在
+        XCTAssertTrue(content.contains("\(AskPreset.maxCount). 改"))
+        XCTAssertTrue(content.contains("以「> 」开头"))
+    }
+
+    func testPresetsSurviveSavingAndOldRecordsStillRead() throws {
+        var t = thread()
+        t.messages = [.init(role: .user, text: mine, at: t.createdAt, presets: [AskPreset.builtIn[0]])]
+        let saved = try ServerJSON.encode(t)
+        XCTAssertEqual(try ServerJSON.decode(AskThread.self, from: saved), t)
+        // 加这个功能之前存下的提问没有 presets 字段
+        let old = try ServerJSON.encode(thread())
+        XCTAssertFalse(String(decoding: old, as: UTF8.self).contains("presets"))
+        XCTAssertNil(try ServerJSON.decode(AskThread.self, from: old).messages[0].presets)
+    }
+
+    func testStoredPresetsFallBackAndAreCleaned() {
+        XCTAssertEqual(AskPreset.decode(Data()), AskPreset.builtIn)
+        XCTAssertEqual(AskPreset.decode(Data("not json".utf8)), AskPreset.builtIn)
+        XCTAssertEqual(AskPreset.builtIn.count, 4)
+        XCTAssertTrue(AskPreset.defaultSelection.allSatisfy { id in AskPreset.builtIn.contains { $0.id == id } })
+
+        let messy = [
+            AskPreset(id: "a", title: "  更正式  ", prompt: " 改成书面语。 "),
+            AskPreset(id: "a", title: "重复的", prompt: "同一个 id"),
+            AskPreset(id: "b", title: "", prompt: "没有名字"),
+            AskPreset(id: "c", title: String(repeating: "长", count: 40), prompt: String(repeating: "长", count: 400)),
+        ]
+        let cleaned = AskPreset.decode(AskPreset.encode(messy))
+        XCTAssertEqual(cleaned.map(\.id), ["a", "c"])
+        XCTAssertEqual(cleaned[0], AskPreset(id: "a", title: "更正式", prompt: "改成书面语。"))
+        XCTAssertEqual(cleaned[1].title.count, AskPreset.maxTitle)
+        XCTAssertEqual(cleaned[1].prompt.count, AskPreset.maxPrompt)
+        // 用户把要求全删了：存下的是空的一组，不是回到内置的
+        XCTAssertEqual(AskPreset.decode(AskPreset.encode([])), [])
+        let many = (0..<10).map { AskPreset(id: "p\($0)", title: "t", prompt: "p") }
+        XCTAssertEqual(AskPreset.sanitized(many).count, AskPreset.maxCount)
+    }
+
+    func testAnswerLinesPickOutTheRewrittenSentence() {
+        let answer = """
+        > **We can generate keys from a counter and encode them in base 62.**
+
+        改了什么：
+        - `make keys` → **generate keys**：技术语境里更常用。
+        1. 第二点
+        ## 小结
+        >   "Collisions never happen."
+        >
+        """
+        XCTAssertEqual(AskAnswerLine.parse(answer), [
+            .english("We can generate keys from a counter and encode them in base 62."),
+            .text(marker: nil, content: "改了什么：", heading: false),
+            .text(marker: "•", content: "`make keys` → **generate keys**：技术语境里更常用。", heading: false),
+            .text(marker: "1.", content: "第二点", heading: false),
+            .text(marker: nil, content: "小结", heading: true),
+            .english("Collisions never happen."),
+        ])
+        // 句子里自己带引号、带强调的不去动
+        XCTAssertEqual(AskAnswerLine.parse(#"> "Yes," he said, "we can.""#), [.english(#""Yes," he said, "we can.""#)])
+        XCTAssertEqual(AskAnswerLine.parse("> We *can* do **this**."), [.english("We *can* do **this**.")])
+        XCTAssertEqual(AskAnswerLine.parse(""), [])
+    }
+}
+
 final class AskStoreTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_796_544_000)
 

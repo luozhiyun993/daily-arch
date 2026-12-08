@@ -345,6 +345,36 @@ func TestScenes(t *testing.T) {
 		t.Fatalf("first section: %v", first)
 	}
 
+	// Agent 生成新项目之前先看已有的：自己推的带 external_id，广播的不带；只有标题，没有内容
+	listed := list(e.want(200, "GET", "/v1/push/scenes", token, nil), "scenes")
+	if len(listed) != 2 {
+		t.Fatalf("scene list: %v", listed)
+	}
+	own, shared := listed[0].(map[string]any), listed[1].(map[string]any)
+	if own["id"] != id || own["mine"] != true || own["external_id"] != scene["external_id"] ||
+		own["title_zh"] != "机场登机（修订）" || own["scope"] != "personal" ||
+		own["track"].(map[string]any)["key"] != "travel" {
+		t.Fatalf("my scene in the agent's list: %v", own)
+	}
+	ownSections := list(own, "sections")
+	if len(ownSections) != len(sections) {
+		t.Fatalf("sections in the agent's list: %v", ownSections)
+	}
+	if head := ownSections[0].(map[string]any); head["key"] != "vocab" || head["title"] != first["title"] || head["blocks"] != nil {
+		t.Fatalf("a listed section carries only key and title: %v", head)
+	}
+	if shared["id"] != bid || shared["mine"] != false || shared["scope"] != "broadcast" ||
+		shared["title"] != "Checking in at a Hotel" || shared["external_id"] != nil {
+		t.Fatalf("broadcast scene in the agent's list: %v", shared)
+	}
+	// 别人的令牌只看得到广播；会话令牌和不能推实战的令牌不能用
+	other := list(e.want(200, "GET", "/v1/push/scenes", e.agentToken(b.session), nil), "scenes")
+	if len(other) != 1 || other[0].(map[string]any)["id"] != bid {
+		t.Fatalf("another user's scene list: %v", other)
+	}
+	e.wantErr(401, "invalid_token", "GET", "/v1/push/scenes", a.session, nil)
+	e.wantErr(403, "forbidden", "GET", "/v1/push/scenes", e.agentToken(a.session, "brief"), nil)
+
 	// 新项目出现在「有没有新内容」里
 	cursor := e.want(200, "GET", "/v1/changes", a.session, nil)["cursor"].(string)
 	third := exampleScene(t)

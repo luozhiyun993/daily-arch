@@ -5,13 +5,14 @@ import SwiftUI
 // 「我的」：足迹、同步、设备、Agent 接入、设置、退出。
 
 enum MeRoute: Hashable {
-    case footprints, devices, agent
+    case footprints, devices, agent, askPresets
 
     @MainActor @ViewBuilder var destination: some View {
         switch self {
         case .footprints: FootprintsView()
         case .devices: DevicesView()
         case .agent: AgentView()
+        case .askPresets: AskPresetsView()
         }
     }
 }
@@ -72,6 +73,8 @@ struct MeView: View {
                         }
                         .labelsHidden().tint(Palette.ink).fixedSize()
                     }
+                    line
+                    link("提问预设", "「改我的回答」时可选的要求", .askPresets)
                     line
                     Button { choosingVoice = true } label: {
                         row("朗读音色") {
@@ -230,6 +233,173 @@ struct MeView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(title)
+    }
+}
+
+// MARK: - 提问预设
+
+/// 提问卡片「改我的回答」那一档里可以勾选的要求：改名字、改发给 AI 的话、增减，或者恢复成内置的四条。
+/// 只存在这台设备上。
+struct AskPresetsView: View {
+    @AppStorage(AskPreset.storageKey) private var presetData = Data()
+    @State private var editing: AskPreset?
+    @State private var adding = false
+    @State private var confirmReset = false
+
+    private var presets: [AskPreset] { AskPreset.decode(presetData) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("提问预设").font(.serif(26))
+                Text("划出一段文字、点「提问」之后，切到「改我的回答」，用英文写下你自己的回答，再勾选下面这些要求，AI 就照着改。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Palette.secondary)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                SourceLabel(text: "要求 · \(presets.count) / \(AskPreset.maxCount)")
+                if presets.isEmpty {
+                    Text("一条都没有了。加一条，或者恢复默认。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Palette.secondary)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(presets.enumerated()), id: \.element.id) { index, preset in
+                            if index > 0 { Rectangle().fill(Palette.hairline).frame(height: 1) }
+                            Button { editing = preset } label: {
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(preset.title).font(.system(size: 14, weight: .semibold))
+                                        Text(preset.prompt)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(Palette.secondary)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(Palette.secondary)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .frame(minHeight: 48)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("preset-\(preset.title)")
+                        }
+                    }
+                    .card()
+                }
+
+                HStack(spacing: 8) {
+                    Button("加一条") { adding = true }
+                        .buttonStyle(PillButtonStyle(primary: true))
+                        .disabled(presets.count >= AskPreset.maxCount)
+                    Button("恢复默认") { confirmReset = true }
+                        .buttonStyle(PillButtonStyle())
+                        .disabled(presets == AskPreset.builtIn)
+                        .confirmationDialog("恢复成内置的四条？", isPresented: $confirmReset, titleVisibility: .visible) {
+                            Button("恢复默认", role: .destructive) { save(AskPreset.builtIn) }
+                            Button("取消", role: .cancel) {}
+                        } message: {
+                            Text("你改过和新加的要求会被换掉。已经问过的不受影响。")
+                        }
+                }
+                if presets.count >= AskPreset.maxCount {
+                    Text("最多 \(AskPreset.maxCount) 条。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.secondary)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 12)
+            .padding(.bottom, 24)
+            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Palette.ivory)
+        .sheet(item: $editing) { preset in
+            AskPresetSheet(preset: preset, isNew: false) { changed in
+                save(presets.map { $0.id == preset.id ? changed : $0 })
+            } onDelete: {
+                save(presets.filter { $0.id != preset.id })
+            }
+        }
+        .sheet(isPresented: $adding) {
+            AskPresetSheet(preset: AskPreset(title: "", prompt: ""), isNew: true) { created in
+                save(presets + [created])
+            } onDelete: {}
+        }
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Palette.ivory, for: .navigationBar)
+        #endif
+    }
+
+    private func save(_ next: [AskPreset]) { presetData = AskPreset.encode(next) }
+}
+
+/// 改一条要求，或者新加一条。
+private struct AskPresetSheet: View {
+    let preset: AskPreset
+    let isNew: Bool
+    let onSave: (AskPreset) -> Void
+    let onDelete: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var title = ""
+    @State private var prompt = ""
+    @State private var confirmDelete = false
+
+    private var cleanTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var cleanPrompt: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var problem: String? {
+        if cleanTitle.count > AskPreset.maxTitle { return "名字最多 \(AskPreset.maxTitle) 个字，现在 \(cleanTitle.count) 个。" }
+        if cleanPrompt.count > AskPreset.maxPrompt { return "说明最多 \(AskPreset.maxPrompt) 个字，现在 \(cleanPrompt.count) 个。" }
+        return nil
+    }
+    private var ready: Bool {
+        !cleanTitle.isEmpty && !cleanPrompt.isEmpty && problem == nil
+            && (isNew || cleanTitle != preset.title || cleanPrompt != preset.prompt)
+    }
+
+    var body: some View {
+        SheetScaffold(title: isNew ? "加一条要求" : "修改要求") {
+            LabeledField(title: "名字（显示在提问卡片上）", text: $title, prompt: "比如：更正式")
+            LabeledField(
+                title: "对 AI 说的话", text: $prompt, prompt: "比如：改成适合写在邮件里的正式说法。", multiline: true)
+            Text("写清楚要它对你写的那段英文做什么。回答的格式（改好的句子单独一行、逐条说明）App 会自动加上。")
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let problem {
+                Text(problem).font(.system(size: 12)).foregroundStyle(Palette.clayText)
+            }
+            Button("保存") {
+                onSave(AskPreset(id: preset.id, title: cleanTitle, prompt: cleanPrompt))
+                dismiss()
+            }
+            .buttonStyle(WideButtonStyle(primary: true))
+            .disabled(!ready)
+            if !isNew {
+                Button("删除这一条") { confirmDelete = true }
+                    .buttonStyle(WideButtonStyle())
+                    .confirmationDialog("删除「\(preset.title)」？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                        Button("删除", role: .destructive) {
+                            onDelete()
+                            dismiss()
+                        }
+                        Button("取消", role: .cancel) {}
+                    }
+            }
+        }
+        .onAppear {
+            title = preset.title
+            prompt = preset.prompt
+        }
     }
 }
 

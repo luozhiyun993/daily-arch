@@ -127,9 +127,12 @@ final class AppModel {
         #endif
 
         #if DEBUG
-        // 界面测试用：带 DA_RESET=1 启动时先清掉本机凭证，保证从引导页开始。
+        // 界面测试用：带 DA_RESET=1 启动时先清掉本机凭证和提问预设，保证从引导页开始。
         if ProcessInfo.processInfo.environment["DA_RESET"] == "1" {
             credentialStore.clear()
+            // 提问预设存在本机设置里，上一轮测试改过的不能带到这一轮
+            UserDefaults.standard.removeObject(forKey: AskPreset.storageKey)
+            UserDefaults.standard.removeObject(forKey: AskPreset.selectionKey)
         }
         #endif
         if let saved = credentialStore.load() {

@@ -53,7 +53,11 @@ struct ScenesHome: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text("实战").font(.serif(30))
+                HStack(alignment: .bottom) {
+                    Text("实战").font(.serif(30))
+                    Spacer()
+                    AddToNotebookButton()
+                }
                 if let message = model.errorMessage, model.tracks != nil {
                     Text("离线中，显示的是上次的内容。\(message)")
                         .font(.system(size: 12))
@@ -269,6 +273,7 @@ struct SceneView: View {
                 SectionView(scene: scene, section: section)
             }
         }
+        .addToNotebookToolbar(source: TextOrigin(ref: "scene:\(summary.id)", title: summary.title))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Palette.ivory, for: .navigationBar)
@@ -410,6 +415,7 @@ struct SectionView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: celebrating)
+        .addToNotebookToolbar(source: origin)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Palette.ivory, for: .navigationBar)

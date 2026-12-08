@@ -39,6 +39,9 @@ curl -sS -X POST $U/v1/push/brief -H 'Authorization: Bearer da_...' \
   -H 'Content-Type: application/json' \
   -d '{"external_id":"2026-12-07-brief","text":"A pawn moves one square at a time, and still crosses the board."}'
 
+# 4b. 看这个令牌的主人现在有哪些实战项目（自己推的和广播，只有标题）。Agent 生成新项目之前用它避开重复的主题
+curl -sS $U/v1/push/scenes -H 'Authorization: Bearer da_...'
+
 # 5. 读回今天的内容
 curl -sS $U/v1/daily -H 'Authorization: Bearer dasess_...'
 
@@ -207,6 +210,7 @@ cp -p /usr/local/bin/dailyarch /usr/local/bin/dailyarch.prev
 - 次数按服务端时区的自然日算，记在 `ai_usage` 表里。上游拒绝的那次也算一次。
 - 服务端不保存问答内容。问答由 App 当作学习数据同步（上一节）。
 - 提示词在 `internal/api/ai.go` 的 `aiSystemPrompt`：用中文回答、结合所在的段落、按用户的等级控制难度、不要寒暄。
+- App 的「改我的回答」（用户用英文写下自己的回答，让 AI 改得更地道、纠正语法）走的也是这个接口，请求格式不变：App 把用户写的话、勾选的要求和回答格式拼进最后一条 `user` 消息里。提示词里有一句说明这种情况。
 
 模型名和 `thinking` 参数是按 2026-12 的 DeepSeek 文档写的。**还没有对着真实的 DeepSeek 调用过**，测试用的都是本地的假上游；第一次填上密钥后先问一句看看。
 
@@ -241,7 +245,7 @@ internal/ratelimit/   进程内限流
 internal/secret/      凭证生成与哈希
 internal/textutil/    文本清洗、分句、Markdown 分块
 samples/              示例的实战项目
-scripts/              推示例内容的脚本
+scripts/              推示例内容的脚本；给 App 界面测试用的假 AI 上游
 ```
 
 ## 还没做的

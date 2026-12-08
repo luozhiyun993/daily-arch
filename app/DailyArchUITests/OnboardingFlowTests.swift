@@ -242,7 +242,7 @@ final class OnboardingFlowTests: XCTestCase {
         app.buttons["完成"].tap()
 
         // 手动添加一个词，词典自动带出释义
-        app.buttons["手动添加"].tap()
+        app.buttons["添加到记忆本"].tap()
         let field = app.textFields["英文"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
@@ -565,7 +565,7 @@ final class OnboardingFlowTests: XCTestCase {
 
     /// 划词提问：点词 → 提问 → 选一个常问的问题 → 回答一段一段出来 → 追问 → 收起和展开 → 按住拖选一段短语再问 →
     /// 上游出错时的提示 → 重启后还在 → 删除。
-    /// 服务端要配好 AI；这条测试对着假的上游写的（scratch 里的 fake_deepseek.py，回答是固定的）。没设 DA_ASK_TEST=1 时跳过。
+    /// 服务端要配好 AI；这条测试对着假的上游写的（server/scripts/fake-ai-upstream.py，回答是固定的）。没设 DA_ASK_TEST=1 时跳过。
     func testAskAboutSelection() throws {
         let env = ProcessInfo.processInfo.environment
         guard let code = env["DA_REG_CODE"], !code.isEmpty, env["DA_ASK_TEST"] == "1" else {
@@ -693,6 +693,181 @@ final class OnboardingFlowTests: XCTestCase {
         XCTAssertFalse(element(containing: "非限制性定语从句").waitForExistence(timeout: 3))
         XCTAssertFalse(row.exists)
         shot("ask-11-deleted")
+    }
+
+    /// 「改我的回答」和提问预设，以及每日、日读、实战里的「添加到记忆本」。
+    /// 和 testAskAboutSelection 一样要对着假的上游跑：最后一问里有「我用英文写了下面这段话」时，
+    /// 假上游回一行以「> 」开头的改写（We can generate keys from a counter…），后面跟几条说明。
+    func testReviseMyAnswerAndAddToNotebook() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let code = env["DA_REG_CODE"], !code.isEmpty, env["DA_ASK_TEST"] == "1" else {
+            throw XCTSkip("DA_ASK_TEST is not set")
+        }
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchEnvironment["DA_RESET"] = "1"
+        app.launchEnvironment["DA_MUTE"] = "1"
+        passSilentClock()
+        app.launchEnvironment["DA_AUTOSETUP_URL"] = env["DA_URL"] ?? "http://127.0.0.1:8080"
+        app.launchEnvironment["DA_AUTOSETUP_CODE"] = code
+        app.launch()
+
+        func input(_ label: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(
+                format: "label == %@ AND (elementType == %d OR elementType == %d)", label,
+                XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue)).firstMatch
+        }
+        func button(containing text: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+        }
+
+        // 每日顶栏的加号：不带来源，默认记单词
+        let card = button(containing: "URL shortener")
+        XCTAssertTrue(card.waitForExistence(timeout: 20))
+        app.buttons["添加到记忆本"].tap()
+        XCTAssertTrue(input("英文").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["查词典"].exists, "from the daily page the form starts on a word")
+        XCTAssertFalse(app.buttons["不记来源"].exists)
+        shot("rev-1-add-from-daily")
+        app.buttons["关闭"].tap()
+
+        // 日读导航栏的加号：带着这篇文章作为来源，默认记句子
+        card.tap()
+        let paragraph = element(containing: "A URL shortener maps a long address")
+        XCTAssertTrue(paragraph.waitForExistence(timeout: 10))
+        app.buttons["添加到记忆本"].tap()
+        let english = input("英文")
+        XCTAssertTrue(english.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["查词典"].exists, "inside an article the form starts on a sentence")
+        XCTAssertTrue(app.buttons["不记来源"].exists)
+        XCTAssertTrue(element(containing: "How a URL shortener keeps its keys unique").exists)
+        english.tap()
+        english.typeText("Collisions never happen.")
+        shot("rev-2-add-from-article")
+        scroll(to: app.buttons["保存"])
+        app.buttons["保存"].tap()
+        XCTAssertTrue(paragraph.waitForExistence(timeout: 5))
+
+        // 点词 → 提问 → 切到「改我的回答」
+        paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.08)).tap()
+        XCTAssertTrue(app.buttons["提问"].waitForExistence(timeout: 10))
+        app.buttons["提问"].tap()
+        XCTAssertTrue(app.buttons["它在这里是什么意思？"].waitForExistence(timeout: 5))
+        app.buttons["改我的回答"].tap()
+        let mine = input("用英文写下你的回答…")
+        XCTAssertTrue(mine.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["它在这里是什么意思？"].exists, "suggested questions belong to the asking mode")
+        XCTAssertEqual(app.buttons["更地道"].value as? String, "已选")
+        XCTAssertEqual(app.buttons["纠正语法"].value as? String, "已选")
+        XCTAssertEqual(app.buttons["讲讲为什么"].value as? String, "未选")
+        XCTAssertTrue(app.buttons["用更简单的词"].exists)
+        mine.tap()
+        mine.typeText("We can use a counter to make keys.")
+        // 一条都不选时发不出去
+        app.buttons["更地道"].tap()
+        app.buttons["纠正语法"].tap()
+        XCTAssertTrue(element(containing: "至少选一条").waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["ask-send"].firstMatch.isEnabled)
+        app.buttons["更地道"].tap()
+        app.buttons["讲讲为什么"].tap()
+        XCTAssertFalse(element(containing: "至少选一条").exists)
+        shot("rev-3-composer")
+        app.buttons["ask-send"].firstMatch.tap()
+
+        // 回答：改好的句子单独成块，说完之后可以加入复盘
+        XCTAssertTrue(element(containing: "We can generate keys from a counter").waitForExistence(timeout: 20))
+        XCTAssertTrue(element(containing: "要求：更地道、讲讲为什么").exists, "my answer is shown with what I asked for")
+        let save = app.buttons["加入复盘"]
+        XCTAssertTrue(save.waitForExistence(timeout: 20), "the sentence can be saved once the answer is complete")
+        XCTAssertTrue(element(containing: "技术语境里说").exists, "the explanation follows")
+        if app.keyboards.firstMatch.exists {
+            paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        }
+        scroll(to: save)
+        shot("rev-4-answer")
+        save.tap()
+        XCTAssertTrue(app.buttons["已加入"].waitForExistence(timeout: 5))
+        XCTAssertTrue(input("用英文写下你的回答…").exists, "the follow-up stays in the mode I last used")
+        shot("rev-5-saved")
+
+        // 实战：首页和一节的导航栏都有加号，一节里带着来源
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["实战"].tap()
+        XCTAssertTrue(element(containing: "Boarding at the Airport").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["添加到记忆本"].exists)
+        shot("rev-6-scenes")
+        button(containing: "Design a URL Shortener").tap()
+        open(section: "Deep Dive")
+        XCTAssertTrue(app.buttons["添加到记忆本"].waitForExistence(timeout: 5))
+        app.buttons["添加到记忆本"].tap()
+        XCTAssertTrue(app.buttons["不记来源"].waitForExistence(timeout: 5))
+        XCTAssertTrue(element(containing: "Design a URL Shortener · Deep Dive").exists)
+        shot("rev-7-add-from-section")
+        app.buttons["不记来源"].tap()
+        XCTAssertFalse(app.buttons["不记来源"].exists)
+        app.buttons["关闭"].tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // 记忆本里有刚才的两句，改好的那句记着我原来写的和来源
+        app.buttons["复盘"].tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "句子")).firstMatch.tap()
+        let saved = button(containing: "We can generate keys from a counter")
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        XCTAssertTrue(button(containing: "Collisions never happen").exists)
+        saved.tap()
+        XCTAssertTrue(element(containing: "How a URL shortener keeps its keys unique").waitForExistence(timeout: 5))
+        XCTAssertEqual(input("笔记").value as? String, "我原来写的：We can use a counter to make keys.")
+        shot("rev-8-item")
+        app.buttons["关闭"].tap()
+
+        // 我的 → 提问预设：加一条、改一条、删一条
+        app.buttons["我的"].tap()
+        scroll(to: app.buttons["提问预设"])
+        app.buttons["提问预设"].tap()
+        XCTAssertTrue(app.buttons["preset-更地道"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["恢复默认"].isEnabled, "nothing to restore yet")
+        shot("rev-9-presets")
+        app.buttons["加一条"].tap()
+        let name = input("名字（显示在提问卡片上）")
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["保存"].isEnabled)
+        name.tap()
+        name.typeText("Formal")
+        let say = input("对 AI 说的话")
+        say.tap()
+        say.typeText("Rewrite it for a formal email.")
+        shot("rev-10-new-preset")
+        app.buttons["保存"].tap()
+        XCTAssertTrue(app.buttons["preset-Formal"].waitForExistence(timeout: 5))
+        app.buttons["preset-讲讲为什么"].tap()
+        let rename = input("名字（显示在提问卡片上）")
+        XCTAssertTrue(rename.waitForExistence(timeout: 5))
+        rename.tap()
+        rename.typeText("2")
+        app.buttons["保存"].tap()
+        XCTAssertTrue(app.buttons["preset-讲讲为什么2"].waitForExistence(timeout: 5))
+        app.buttons["preset-用更简单的词"].tap()
+        XCTAssertTrue(app.buttons["删除这一条"].waitForExistence(timeout: 5))
+        app.buttons["删除这一条"].tap()
+        app.buttons["删除"].tap()
+        XCTAssertFalse(app.buttons["preset-用更简单的词"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.buttons["恢复默认"].isEnabled)
+        shot("rev-11-presets-edited")
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // 回到那条提问：可选的要求跟着变了，改过名字的那条还勾着；已经问过的那一条不变
+        app.buttons["每日"].tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        card.tap()
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "提问：We can use a counter")).firstMatch
+        if row.waitForExistence(timeout: 3) { row.tap() }
+        scroll(to: app.buttons["Formal"])
+        XCTAssertTrue(app.buttons["Formal"].exists)
+        XCTAssertEqual(app.buttons["讲讲为什么2"].value as? String, "已选")
+        XCTAssertFalse(app.buttons["用更简单的词"].exists)
+        XCTAssertTrue(element(containing: "要求：更地道、讲讲为什么").exists)
+        shot("rev-12-new-chips")
     }
 
     /// 选中一句话：内容里没有现成的中文，浮窗里出现 AI 给的译文；再选一次是直接显示，不再问。

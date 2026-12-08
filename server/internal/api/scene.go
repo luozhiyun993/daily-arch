@@ -797,6 +797,60 @@ func (s *Server) tracks(w http.ResponseWriter, r *http.Request, c clientAuth) {
 	writeJSON(w, http.StatusOK, map[string]any{"tracks": out})
 }
 
+type sceneListSection struct {
+	Key   string `json:"key"`
+	Title string `json:"title"`
+}
+
+type sceneListItem struct {
+	ID string `json:"id"`
+	// 只有自己推的才带：用它重推就是更新。别人的广播改不了，不给。
+	ExternalID string             `json:"external_id,omitempty"`
+	Track      trackIn            `json:"track"`
+	Title      string             `json:"title"`
+	TitleZh    string             `json:"title_zh"`
+	Summary    string             `json:"summary"`
+	Level      string             `json:"level"`
+	Scope      string             `json:"scope"`
+	Mine       bool               `json:"mine"`
+	Sections   []sceneListSection `json:"sections"`
+	UpdatedAt  time.Time          `json:"updated_at"`
+}
+
+// pushedScenes 处理 GET /v1/push/scenes：令牌的主人现在能看到的全部实战项目（自己推的和广播），
+// 只有标题这一层，不带内容。Agent 在生成新项目之前先看一眼，避免做出重复的主题。
+func (s *Server) pushedScenes(w http.ResponseWriter, r *http.Request, t store.APIToken) {
+	if !t.HasScope("scene") {
+		writeError(w, http.StatusForbidden, "forbidden", "this token is not allowed to work with scenes")
+		return
+	}
+	scenes, err := s.st.Scenes(r.Context(), t.UserID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := make([]sceneListItem, 0, len(scenes))
+	for _, sc := range scenes {
+		item := sceneListItem{
+			ID: sc.ID, Track: trackIn{sc.TrackKey, sc.TrackTitle}, Title: sc.Title, TitleZh: sc.TitleZh,
+			Summary: sc.Summary, Level: sc.Level, Scope: sc.Scope, Mine: sc.OwnerUserID == t.UserID,
+			Sections: []sceneListSection{}, UpdatedAt: sc.UpdatedAt.UTC(),
+		}
+		if item.Mine {
+			item.ExternalID = sc.ExternalID
+		}
+		var doc struct {
+			Sections []sceneListSection `json:"sections"`
+		}
+		json.Unmarshal([]byte(sc.Doc), &doc) //nolint:errcheck // 库里的 doc 是我们自己写的
+		if doc.Sections != nil {
+			item.Sections = doc.Sections
+		}
+		out = append(out, item)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"scenes": out})
+}
+
 // scene 返回一个实战项目的全部内容。
 func (s *Server) scene(w http.ResponseWriter, r *http.Request, c clientAuth) {
 	id, ok := pathID(w, r)

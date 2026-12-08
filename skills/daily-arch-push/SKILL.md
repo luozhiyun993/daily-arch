@@ -26,6 +26,8 @@ Daily Arch 是一个英语学习 App。它自己不生产内容，内容由你�
 | 一篇短文、一条新闻、一个知识点的讲解 | 日读 | `POST /v1/push/article` |
 | 把一个主题系统地学一遍，分多个环节 | 实战 | `POST /v1/push/scene` |
 
+推实战之前先用 `GET /v1/push/scenes` 看一遍已有的项目，避免重复，见「实战」一节。
+
 所有请求都带 `Authorization: Bearer $DAILY_ARCH_TOKEN` 和 `Content-Type: application/json`。
 
 ## 通用规则
@@ -125,7 +127,49 @@ curl -sS -X POST "$DAILY_ARCH_URL/v1/push/brief" \
 - `references/recipes.md`：系统设计、旅行等场景该分哪几节、每节用哪些块；以及怎样为新场景设计结构。
 - `references/example-scene.json`：一个能通过校验的完整示例。
 
-流程：选配方（或按原则自己设计）→ 写出完整 JSON → 校验 → 推送。
+流程：看已有的项目 → 选配方（或按原则自己设计）→ 写出完整 JSON → 校验 → 推送。
+
+### 先看已有的项目，不要做重复的
+
+动手写之前，先拉一次用户现在能看到的全部实战项目：
+
+```bash
+curl -sS "$DAILY_ARCH_URL/v1/push/scenes" -H "Authorization: Bearer $DAILY_ARCH_TOKEN"
+```
+
+```json
+{
+  "scenes": [
+    {
+      "id": "355767b5-…",
+      "external_id": "sd-url-shortener",
+      "track": { "key": "system-design", "title": "系统设计" },
+      "title": "Design a URL Shortener",
+      "title_zh": "设计一个短链服务",
+      "summary": "学完之后，你能用英语讲清楚短链服务的需求、架构和关键取舍。",
+      "level": "B2",
+      "scope": "personal",
+      "mine": true,
+      "sections": [ { "key": "vocab", "title": "核心词汇" }, { "key": "deep-dive", "title": "Deep Dive · Key Generation" } ],
+      "updated_at": "2026-12-08T14:27:17Z"
+    }
+  ]
+}
+```
+
+列表里是这个令牌的主人自己推的（`mine` 为 `true`，带 `external_id`）和广播给所有人的（`mine` 为 `false`，没有 `external_id`，你改不了）。只有标题这一层，不带内容；一个都没有时 `scenes` 是空数组。
+
+拿到列表后这样用：
+
+1. **主题已经有了就不要再做一个**。按 `title`、`title_zh`、`summary` 和各节的标题判断，换了说法的同一个主题也算重复（「Design a URL Shortener」和「短链系统设计」是同一个）。
+   - 用户只说了一个方向（「再来一个系统设计的」「推点旅行的」）：选一个列表里没有的主题。
+   - 用户点名的主题已经有了：告诉用户已经有这个项目，问是更新它、换个角度做一个新的，还是换主题。不要悄悄推一个重复的。
+   - 用户明确说要再做一个：照做，但要换角度或难度，并在 `title` 和 `summary` 里体现出区别。
+2. **更新已有的项目**：只能更新 `mine` 为 `true` 的，用它原来的 `external_id` 重推，是整体覆盖。
+3. **新项目沿用已有的栏目**：主题属于列表里已经有的栏目时，`track` 的 `key` 和 `title` 照抄，不要新起一个意思相同的栏目。
+4. **新的 `external_id` 不要和列表里的撞**，否则会把那个项目覆盖掉。
+
+这个接口不占配额。令牌没有实战权限时返回 `403`；返回 `404` 说明服务端是旧版，没有这个接口，这时直接问用户已经有哪些项目。
 
 ## 错误处理
 
@@ -174,4 +218,5 @@ curl -sS -X POST "$DAILY_ARCH_URL/v1/push/brief" \
 - 等级标注和实际难度相符。
 - 每个要学的词和句子都有中文。
 - `external_id` 稳定且唯一。
+- 实战项目：推之前看过 `GET /v1/push/scenes`，主题和已有的不重复，栏目沿用了已有的。
 - 没有照搬原文，出处已注明。
