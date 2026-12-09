@@ -93,11 +93,15 @@ struct ReaderView: View {
             if let article = model.article, !hidesBottomBar { bottomBar(article) }
         }
         .task { await model.load() }
-        // 用户打开了这一篇：它的朗读排到最前面先合成
-        .task(id: model.article?.id) {
-            if let article = model.article { speaker.prepare(Speaker.texts(of: article), urgent: true) }
+        // 文章的朗读是打开了才合成的（一篇要占十几 MB，不替用户把没打开的也合成了）。
+        // 按文字认：先显示本机存的、再换成服务端最新的，两份文字不一样时要按新的来
+        .task(id: model.article.map(Speaker.texts)) {
+            if let article = model.article { speaker.open(Speaker.texts(of: article), name: ref) }
         }
-        .onDisappear { if speaker.batch == ref { speaker.stop() } }
+        .onDisappear {
+            if speaker.batch == ref { speaker.stop() }
+            speaker.close(name: ref)
+        }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if summary.hasZh {
@@ -227,7 +231,11 @@ struct ReaderView: View {
         let speaking = speaker.batch == ref
         let read = learning.snapshot.done.contains(ref)
         return VStack(spacing: 6) {
-            if speaking { SpeechTransport() }
+            if speaking {
+                SpeechTransport()
+            } else if let preparation = speaker.preparation, preparation.name == ref {
+                SpeechPreparation(state: preparation)
+            }
             HStack(spacing: 10) {
                 if speaking {
                     FaceView(size: 30, mood: .talking)
@@ -268,6 +276,49 @@ struct ReaderView: View {
             i -= 1
         }
         return n
+    }
+}
+
+/// 没在朗读时的那一行小字：这篇文章的声音合成到哪了。合成好了点朗读立刻出声、跳句不用等。
+private struct SpeechPreparation: View {
+    let state: Speaker.Preparation
+
+    private var percent: Int { min(99, Int((state.fraction * 100).rounded(.down))) }
+
+    private var label: String {
+        if state.ready { return "朗读已合成" }
+        return state.working ? "正在合成朗读 \(percent)%" : "朗读未合成完，点朗读时边合成边读"
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if state.ready {
+                Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold))
+            }
+            Text(label)
+                .font(.system(size: 11))
+                .monospacedDigit()
+                .lineLimit(1)
+            if state.ready || !state.working {
+                Spacer(minLength: 0)
+            } else {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Palette.bubble)
+                        Capsule().fill(Palette.secondary)
+                            .frame(width: max(3, geo.size.width * state.fraction))
+                    }
+                }
+                .frame(height: 3)
+                .animation(.easeOut(duration: 0.3), value: state.fraction)
+            }
+        }
+        .foregroundStyle(Palette.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement()
+        .accessibilityLabel("朗读合成")
+        .accessibilityValue(state.ready ? "已合成" : state.working ? "\(percent)%" : "未合成完")
+        .accessibilityIdentifier("speech-preparation")
     }
 }
 

@@ -96,6 +96,11 @@ public actor SpeechCache {
         FileManager.default.fileExists(atPath: url(key).path)
     }
 
+    /// 这些键里已经有声音的那几个。界面用它算「这篇文章合成了多少」，一次问完。
+    public func present(_ keys: [String]) -> Set<String> {
+        Set(keys.filter(contains))
+    }
+
     /// 读一份。文件不完整或者格式不对时当作没有，并把坏文件删掉。
     public func load(_ key: String) -> CachedSpeech? {
         let file = url(key)

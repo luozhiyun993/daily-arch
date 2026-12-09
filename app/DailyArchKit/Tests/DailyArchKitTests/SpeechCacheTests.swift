@@ -55,6 +55,17 @@ final class SpeechCacheTests: XCTestCase {
         }
     }
 
+    func testTellsWhichOfSeveralKeysAreStored() async {
+        let cache = SpeechCache(directory: directory)
+        let keys = ["one", "two", "three"].map { SpeechCache.key(text: $0, voice: "v", speed: 1, engine: "e") }
+        let nothing = await cache.present(keys)
+        XCTAssertEqual(nothing, [])
+        await cache.store(sample(), key: keys[0])
+        await cache.store(sample(), key: keys[2])
+        let stored = await cache.present(keys)
+        XCTAssertEqual(stored, [keys[0], keys[2]])
+    }
+
     func testBrokenFilesCountAsMissingAndAreRemoved() async throws {
         let cache = SpeechCache(directory: directory)
         let key = SpeechCache.key(text: "x", voice: "v", speed: 1, engine: "e")

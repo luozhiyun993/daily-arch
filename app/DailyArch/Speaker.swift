@@ -10,13 +10,29 @@ import SwiftUI
 /// 模型没打进包或者加载失败时，退回系统自带的语音合成。
 ///
 /// 合成要时间，所以合成过的声音连同每个词的时间一起存在磁盘上（`SpeechCache`）：
-/// 再读同一段、跳到别的句子，都是直接播存好的。`prepare` 让 App 趁空闲把当天的内容提前合成好。
+/// 再读同一段、跳到别的句子，都是直接播存好的。
+///
+/// 什么时候提前合成：一卒短，新内容一到就合成（`prepare`）；文章长，一篇要占十几 MB，
+/// 用户打开哪篇才合成哪篇，离开就停（`open` / `close`），合成到哪了通过 `preparation` 告诉界面。
 @MainActor
 @Observable
 final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     struct Segment {
         let id: String
         let text: String
+    }
+
+    /// 正开着的那篇文章的朗读声音合成到哪了。
+    struct Preparation: Equatable {
+        /// 哪一篇。和朗读这一篇时的 batch 是同一个名字。
+        let name: String
+        /// 合成好的占多少，0 到 1，按字数算。
+        let fraction: Double
+        /// 还在往下合成。没合成完又不在合成的情况：省电模式、机器发烫，或者有几段没合成出来；
+        /// 这时点朗读照旧是边合成边读。
+        let working: Bool
+
+        var ready: Bool { fraction >= 1 }
     }
 
     /// 正在读的那一段。
@@ -31,6 +47,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     private(set) var progress: Double = 0
     /// 用户每跳一次（上一句、下一句、拖进度条）加一。阅读页看到它变了，就把正在读的那一段滚到眼前。
     private(set) var jumps = 0
+    /// 正开着的那篇文章合成到哪了。没开着文章、或者朗读用的不是本机模型（没有可以提前合成的）时为 nil。
+    private(set) var preparation: Preparation?
 
     var isSpeaking: Bool { batch != nil }
 
@@ -76,6 +94,12 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     @ObservationIgnored private var remembered: [String] = []
     @ObservationIgnored private var preparing: Task<Void, Never>?
     @ObservationIgnored private var prepareRun = 0
+    /// 正开着的那篇文章：名字和它的各段文字。
+    @ObservationIgnored private var watched: (name: String, texts: [String])?
+    /// 每查一次「合成到哪了」加一：查是异步的，只认最后一次的结果。
+    @ObservationIgnored private var watchRun = 0
+    /// 合成不出声音的段落（只有符号、没有能念的词）。这种段落不会进缓存，算进度时当作已经好了，不然永远到不了头。
+    @ObservationIgnored private var silent: Set<String> = []
     /// 每开始或停止一次朗读加一。合成和播放的回调靠它判断自己是不是已经过期。
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var job: Task<Void, Never>?
@@ -271,7 +295,10 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
                         if shift == 0 { kept.append(samples: chunk.samples, words: words) }
                     }
                     // 这一段是从头完整合成的：存起来，下次直接播
-                    if shift == 0, !kept.samples.isEmpty { await cache?.store(kept, key: key) }
+                    if shift == 0 {
+                        if kept.samples.isEmpty { self?.silent.insert(key) } else { await cache?.store(kept, key: key) }
+                        self?.refreshPreparation()
+                    }
                 }
                 guard let self, self.generation == generation else { return }
                 self.synthesisDone = true
@@ -370,6 +397,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         stop()
         preparing?.cancel()
         preparing = nil
+        refreshPreparation()
         guard let kokoro else { return }
         Task { await kokoro.unload() }
     }
@@ -391,10 +419,71 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         resumePreparing()
     }
 
+    /// 用户打开了一篇文章：它的声音排到最前面合成，`preparation` 开始报告合成到哪了。
+    /// texts 必须和朗读这一篇时用的一字不差；name 和朗读它时的 batch 用同一个。
+    func open(_ texts: [String], name: String) {
+        // 上一篇没来得及说「离开」就开了下一篇
+        if let watched, watched.name != name { close(name: watched.name) }
+        let usable = texts.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard kokoro != nil, cache != nil, !usable.isEmpty else {
+            watched = nil
+            preparation = nil
+            return
+        }
+        // 文字变了（文章更新了）：旧的那几段不用再合成
+        if let watched { withdraw(watched.texts) }
+        watched = (name, usable)
+        prepare(usable, urgent: true)
+        refreshPreparation()
+    }
+
+    /// 用户离开了这篇文章：还没合成的不合成了，省得占着地方。已经合成的留着，下次打开接着来。
+    func close(name: String) {
+        guard let watched, watched.name == name else { return }
+        self.watched = nil
+        preparation = nil
+        withdraw(watched.texts)
+    }
+
+    private func withdraw(_ texts: [String]) {
+        let gone = Set(texts)
+        wanted.removeAll { gone.contains($0) }
+        remembered.removeAll { gone.contains($0) }
+    }
+
+    /// 重新数一遍：正开着的那篇文章有多少已经合成好了。每存下一段、开始或停止合成、换了设置之后都要调。
+    private func refreshPreparation() {
+        guard let watched, let cache else {
+            if preparation != nil { preparation = nil }
+            return
+        }
+        watchRun += 1
+        let run = watchRun
+        let voice = Self.voice.id
+        let speed = Self.speed
+        let keys = watched.texts.map { SpeechCache.key(text: $0, voice: voice, speed: speed, engine: Self.engine) }
+        Task { [weak self] in
+            let stored = await cache.present(keys)
+            guard let self, self.watchRun == run else { return }
+            var done = 0
+            var total = 0
+            for (text, key) in zip(watched.texts, keys) {
+                let size = text.utf16.count
+                total += size
+                if stored.contains(key) || self.silent.contains(key) { done += size }
+            }
+            let now = Preparation(
+                name: watched.name, fraction: total > 0 ? Double(done) / Double(total) : 1,
+                working: self.preparing != nil)
+            if self.preparation != now { self.preparation = now }
+        }
+    }
+
     /// 用户换了音色或语速：最近准备过的内容按新的设置再合成一遍。旧设置的声音留在缓存里，放久了会被清掉。
     func settingsChanged() {
         wanted = remembered
         resumePreparing()
+        refreshPreparation()
     }
 
     /// 省电模式下、机器发烫时不提前合成：那是在替用户花电。
@@ -408,6 +497,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         guard preparing == nil, !wanted.isEmpty, let kokoro, let cache, Self.mayPrepare else { return }
         prepareRun += 1
         let run = prepareRun
+        defer { refreshPreparation() }
         preparing = Task(priority: .utility) { [weak self] in
             var made = 0
             var seconds = 0.0
@@ -431,9 +521,14 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
                             words: chunk.words.map { CachedSpeech.Word(range: $0.range, from: $0.start, to: $0.end) })
                     }
                     try Task.checkCancellation()
-                    await cache.store(speech, key: key)
-                    made += 1
-                    seconds += speech.duration
+                    if speech.samples.isEmpty {
+                        self.silent.insert(key)
+                    } else {
+                        await cache.store(speech, key: key)
+                        made += 1
+                        seconds += speech.duration
+                    }
+                    self.refreshPreparation()
                 } catch is CancellationError {
                     // 做到一半被打断（App 退到后台）：放回去，回来再做
                     self.wanted.insert(text, at: 0)
@@ -445,7 +540,10 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
             if made > 0 {
                 Log.speech.notice("prepared \(made) segments, \(Int(seconds))s of audio, in \(String(format: "%.1f", Date().timeIntervalSince(began)))s")
             }
-            if let self, self.prepareRun == run { self.preparing = nil }
+            if let self, self.prepareRun == run {
+                self.preparing = nil
+                self.refreshPreparation()
+            }
         }
     }
 

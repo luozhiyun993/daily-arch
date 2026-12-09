@@ -961,8 +961,24 @@ final class OnboardingFlowTests: XCTestCase {
             XCTAssertTrue(condition(), what)
         }
 
+        // 文章的声音是打开了才合成的：底部有一行小字说合成到哪了，合成完变成「已合成」
+        let preparation = app.descendants(matching: .any)["speech-preparation"]
+        if env["DA_SPEECH_CACHE"] == "off" {
+            // 不用缓存时没有什么可以提前合成的，这一行不出现
+            sleep(2)
+            XCTAssertFalse(preparation.exists)
+        } else {
+            XCTAssertTrue(preparation.waitForExistence(timeout: 10), "the reader says how much of the speech is ready")
+            shot("speak-0-preparing")
+            wait("the article's speech gets synthesised while it is open", timeout: 180) {
+                preparation.value as? String == "已合成"
+            }
+            shot("speak-0-prepared")
+        }
+
         app.buttons["朗读全文"].tap()
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertFalse(preparation.exists, "while reading, the playback bar takes the place of the preparation line")
         // 声音已经提前合成好的话是立刻开始读的，读到这个数的时候可能已经走了一两个词
         XCTAssertLessThanOrEqual(percent(), 3)
         // 读起来之后进度自己往前走

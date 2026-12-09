@@ -231,22 +231,16 @@ final class AppModel {
         self.recoveryCodeToShow = nil
     }
 
-    /// 把今天的一卒和日读提前合成成声音，之后点朗读不用等。打开 App、回到前台、发现新内容之后都会走到这里；
+    /// 把今天的一卒提前合成成声音，之后点朗读不用等。打开 App、回到前台、发现新内容之后都会走到这里；
     /// 已经合成过的会跳过，所以多调几次没有代价。
+    /// 日读的文章不在这里合成：一篇几分钟的文章要占十几 MB，用户不一定每篇都听，打开哪篇才合成哪篇（`Speaker.open`）。
     func prepareSpeech() async {
         guard let store else { return }
         let day = DayString.make(Date())
         var daily = try? await store.fetchDaily(day: day)
         if daily == nil { daily = await store.cachedDaily(day: day) }
         guard let daily else { return }
-        var texts = daily.briefs.map { InlineMarkdown.plain($0.text) }
-        // 一天的日读通常只有一两篇；多了也只准备前几篇，免得一打开就算很久
-        for summary in daily.articles.prefix(4) {
-            var article = await store.cachedArticle(id: summary.id)
-            if article == nil { article = try? await store.fetchArticle(id: summary.id) }
-            if let article { texts += Speaker.texts(of: article) }
-        }
-        speaker.prepare(texts)
+        speaker.prepare(daily.briefs.map { InlineMarkdown.plain($0.text) })
     }
 
     /// 问服务端有没有新内容。App 不在前台时（Mac 上窗口在后面）发通知，在前台时只刷新列表。
