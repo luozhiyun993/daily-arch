@@ -21,6 +21,7 @@
 		4BE7154C7F00D9499F0610AF /* Face.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36FECFDB33624FD659552F4A /* Face.swift */; };
 		4D4C7EBDD7896243746D8427 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3316586028D874449CA64916 /* RootView.swift */; };
 		4D76366813444B20618234C6 /* Newsreader-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = 2D4898FDE80DD9E7485C27F3 /* Newsreader-OFL.txt */; };
+		5DC7A752A1880FF5E329C7BC /* MacTextInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B8BE262C1DD9C037B6AE3C6 /* MacTextInput.swift */; };
 		5F6BCDB7B606451F8B8B10E2 /* Asks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B2A552DA258ACD5A702C689 /* Asks.swift */; };
 		6F36E54B7AEE6B7139C0C6AD /* Translator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41E3BF0482069DA10DBBB0F9 /* Translator.swift */; };
 		6FC7E8C1DC0D49F6736D9984 /* SceneViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5178A7CE9457BFB254695DD /* SceneViews.swift */; };
@@ -90,6 +91,7 @@
 
 /* Begin PBXFileReference section */
 		03099C4F6C46C1BF5B256B03 /* ONNXRuntime-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "ONNXRuntime-LICENSE.txt"; sourceTree = "<group>"; };
+		0B8BE262C1DD9C037B6AE3C6 /* MacTextInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTextInput.swift; sourceTree = "<group>"; };
 		0E627755C812856B550CFAEE /* MeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeViews.swift; sourceTree = "<group>"; };
 		107044B18EA2CCD3D1A460BC /* JetBrainsMonoNL-Medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "JetBrainsMonoNL-Medium.ttf"; sourceTree = "<group>"; };
 		13A2ED33FAB2C44072F9EB11 /* JetBrainsMonoNL-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "JetBrainsMonoNL-SemiBold.ttf"; sourceTree = "<group>"; };
@@ -242,6 +244,7 @@
 				C64BC5F0E26C8474646CB2E2 /* DailyView.swift */,
 				23C56D18C42241E74EF871EB /* EnglishText.swift */,
 				36FECFDB33624FD659552F4A /* Face.swift */,
+				0B8BE262C1DD9C037B6AE3C6 /* MacTextInput.swift */,
 				0E627755C812856B550CFAEE /* MeViews.swift */,
 				3D06683B7CCF460F78B84B3D /* OnboardingView.swift */,
 				C8DF8CF5DD6E6417716A26F6 /* ReaderView.swift */,
@@ -450,6 +453,7 @@
 				8662F2D7F85CC393A3E04678 /* DebugSnapshot.swift in Sources */,
 				7AEE92DDBDB4894A3D8820AB /* EnglishText.swift in Sources */,
 				4BE7154C7F00D9499F0610AF /* Face.swift in Sources */,
+				5DC7A752A1880FF5E329C7BC /* MacTextInput.swift in Sources */,
 				895D7163204B43B832A20499 /* MeViews.swift in Sources */,
 				36213B86E3DE6D5588FC56C2 /* Notifier.swift in Sources */,
 				CE80EF96E642E10539FD125A /* OnboardingView.swift in Sources */,
@@ -560,7 +564,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -580,7 +584,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 0.4.1;
+				MARKETING_VERSION = 0.4.2;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -663,7 +667,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -677,7 +681,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 0.4.1;
+				MARKETING_VERSION = 0.4.2;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

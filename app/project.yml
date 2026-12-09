@@ -16,8 +16,8 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.4.1"
-    CURRENT_PROJECT_VERSION: "5"
+    MARKETING_VERSION: "0.4.2"
+    CURRENT_PROJECT_VERSION: "6"
 targets:
   DailyArch:
     type: application

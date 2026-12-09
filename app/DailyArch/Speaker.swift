@@ -49,6 +49,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     private(set) var jumps = 0
     /// 正开着的那篇文章合成到哪了。没开着文章、或者朗读用的不是本机模型（没有可以提前合成的）时为 nil。
     private(set) var preparation: Preparation?
+    /// 暂停着：这一批还在（`batch` 不变），声音停在原地，继续时从停下的地方接着读。
+    private(set) var isPaused = false
 
     var isSpeaking: Bool { batch != nil }
 
@@ -136,6 +138,10 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         #endif
     }()
     @ObservationIgnored private var clockStart: Date?
+    /// 暂停时播到了第几个采样。暂停期间播放器不报时间，「播到哪了」就用它。
+    @ObservationIgnored private var frozen: Int64?
+    /// 继续之后，播放器报的时间不会比暂停时更早；它偶尔一时报不出来（刚重新开动），拿这个垫着。
+    @ObservationIgnored private var resumedFrom: Int64 = 0
 
     // 系统语音（退路）
     @ObservationIgnored private let synthesizer = AVSpeechSynthesizer()
@@ -212,11 +218,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         stop()
         let usable = segments.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard !usable.isEmpty else { return }
-        #if os(iOS)
-        // 静音键打开时也出声：这是用户主动点的朗读。
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-        try? AVAudioSession.sharedInstance().setActive(true)
-        #endif
+        activateSession()
         self.batch = batch
         queue = usable
         outline = SpeechOutline(usable.map(\.text))
@@ -225,8 +227,19 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         begin(at: .start)
     }
 
+    private func activateSession() {
+        #if os(iOS)
+        // 静音键打开时也出声：这是用户主动点的朗读。
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? AVAudioSession.sharedInstance().setActive(true)
+        #endif
+    }
+
     /// 从某一句开始合成和播放。开始朗读、上一句 / 下一句、拖进度条都走这里。
+    /// 暂停着的时候跳句，跳过去就接着读：按上一句 / 下一句是想听那一句。
     private func begin(at position: SpeechOutline.Position) {
+        // 暂停时把声音让给了别的 App，现在要回来
+        if isPaused { activateSession() }
         halt()
         guard queue.indices.contains(position.segment) else { return reset() }
         cursor = position
@@ -313,7 +326,14 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
                 self.report?("failed: \(error)")
                 Log.speech.error("speech failed (\(started ? "mid-way, stopping" : "before any sound, falling back to the system voice", privacy: .public)): \(String(describing: error), privacy: .public)")
                 // 一个字都还没读出来就失败了：换系统语音读，别让用户白点一下
-                if started { self.stop() } else { self.speakWithSystem(from: position) }
+                if started {
+                    self.stop()
+                } else {
+                    if self.isPaused { self.activateSession() }
+                    self.isPaused = false
+                    self.frozen = nil
+                    self.speakWithSystem(from: position)
+                }
             }
         }
     }
@@ -362,6 +382,53 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         cursor = position
         let value = outline.progress(position)
         if value != progress { progress = value }
+    }
+
+    // MARK: 暂停
+
+    /// 暂停。已经合成好排着队的声音都留着，继续时接着播。
+    func pause() {
+        guard let batch, !isPaused else { return }
+        // 先记下停在哪：播放器一停就不报时间了
+        frozen = played(compensated: false)
+        isPaused = true
+        player?.pause()
+        // 声音设备也停下，不然它空转着费电
+        audio?.pause()
+        if !ids.isEmpty { synthesizer.pauseSpeaking(at: .immediate) }
+        #if os(iOS)
+        // 别的 App 的声音被我们压低了，暂停的时候还给它们
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        #endif
+        Log.speech.notice("pause \(batch, privacy: .public) at \(Int(self.progress * 100))%")
+    }
+
+    /// 从暂停的地方接着读。
+    func resume() {
+        guard let batch, isPaused else { return }
+        let at = frozen ?? 0
+        isPaused = false
+        frozen = nil
+        resumedFrom = at
+        activateSession()
+        if clockOnly {
+            if clockStart != nil { clockStart = Date().addingTimeInterval(-Double(at) / KokoroEngine.sampleRate) }
+        } else if let audio, let player {
+            do {
+                if !audio.isRunning { try audio.start() }
+                player.play()
+            } catch {
+                Log.speech.error("audio engine did not restart after a pause: \(String(describing: error), privacy: .public)")
+                // 接不上了：从停下的那一句重新开始，会重新开声音设备
+                return begin(at: outline.sentenceStart(cursor))
+            }
+        }
+        if !ids.isEmpty { synthesizer.continueSpeaking() }
+        Log.speech.notice("resume \(batch, privacy: .public)")
+    }
+
+    func togglePause() {
+        if isPaused { resume() } else { pause() }
     }
 
     func speak(_ text: String, id: String) {
@@ -512,8 +579,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
                     let plan = try await kokoro.plan(text, voice: voice)
                     var speech = CachedSpeech(sampleRate: KokoroEngine.sampleRate, samples: [], words: [])
                     for utterance in plan {
-                        // 用户正在听的时候让路：模型一次只能算一段，不能让正在读的那一篇等
-                        while self.batch != nil { try await Task.sleep(for: .milliseconds(400)) }
+                        // 用户正在听的时候让路：模型一次只能算一段，不能让正在读的那一篇等。暂停着的时候不用让
+                        while self.batch != nil, !self.isPaused { try await Task.sleep(for: .milliseconds(400)) }
                         try Task.checkCancellation()
                         let chunk = try await kokoro.render(utterance, voice: voice, speed: speed)
                         speech.append(
@@ -563,12 +630,24 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         speak(text, id: "self-test")
         var last: Range<Int>?
         var heard = false
+        // DA_SPEAK_TEST_PAUSE=秒数：读到第三个词时暂停这么久再继续，看暂停期间高亮不动、继续之后接着往下走
+        var pauseFor = Double(ProcessInfo.processInfo.environment["DA_SPEAK_TEST_PAUSE"] ?? "")
+        var words = 0
         while batch != nil, Date().timeIntervalSince(started) < 120 {
             if let range = currentRange, range != last {
                 if !heard { print("SPEAK_TEST first-word-after \(elapsed())s") }
                 heard = true
                 last = range
+                words += 1
                 print("SPEAK_TEST \(elapsed())s \((text as NSString).substring(with: NSRange(location: range.lowerBound, length: range.count)))")
+                if words == 3, let seconds = pauseFor {
+                    pauseFor = nil
+                    pause()
+                    print("SPEAK_TEST paused at \(elapsed())s")
+                    try? await Task.sleep(for: .seconds(seconds))
+                    print("SPEAK_TEST resuming at \(elapsed())s, moved while paused: \(currentRange != last)")
+                    resume()
+                }
             }
             try? await Task.sleep(for: .milliseconds(15))
         }
@@ -605,6 +684,9 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         unplayed = 0
         synthesisDone = false
         clockStart = nil
+        isPaused = false
+        frozen = nil
+        resumedFrom = 0
         if !ids.isEmpty {
             ids = [:]
             synthesizer.stopSpeaking(at: .immediate)
@@ -636,7 +718,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
             (channel + samples.count).update(repeating: 0, count: frames - samples.count)
 
             // 合成跟不上播放时，播放器会空转一会儿：这一段实际是从「现在」开始响的
-            let start = max(scheduledEnd, position(audio, player, compensated: false))
+            let start = max(scheduledEnd, played(compensated: false))
             timeline.append(Scheduled(index: index, id: id, start: start, length: samples.count, words: words, shift: shift))
             scheduledEnd = start + Int64(frames)
             unplayed += 1
@@ -647,7 +729,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
                     if self.unplayed == 0, self.synthesisDone { self.finish() }
                 }
             }
-            if !player.isPlaying { player.play() }
+            // 暂停着的时候只排队，不出声
+            if !isPaused, !player.isPlaying { player.play() }
         }
         if ticker == nil {
             let timer = Timer(timeInterval: 0.04, repeats: true) { [weak self] _ in
@@ -672,7 +755,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
             self.player = player
         }
         audio.mainMixerNode.outputVolume = muted ? 0 : 1
-        if !audio.isRunning {
+        // 暂停着的时候声音设备是停的，继续时再开
+        if !audio.isRunning, !isPaused {
             do {
                 try audio.start()
             } catch {
@@ -694,11 +778,13 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
 
     /// 现在播到第几个采样。
     private func played(compensated: Bool) -> Int64 {
+        if let frozen { return frozen }
         if clockOnly {
             return clockStart.map { Int64(Date().timeIntervalSince($0) * KokoroEngine.sampleRate) } ?? 0
         }
         guard let audio, let player else { return 0 }
-        return position(audio, player, compensated: compensated)
+        let latency = compensated ? Int64(audio.outputNode.presentationLatency * KokoroEngine.sampleRate) : 0
+        return max(position(audio, player, compensated: compensated), resumedFrom - latency, 0)
     }
 
     /// 已经合成好、还没播的声音有多少秒。
@@ -708,7 +794,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
 
     /// 每秒二十几次：看播到哪了，把正在读的词告诉界面。
     private func tick() {
-        guard batch != nil else { return }
+        guard batch != nil, !isPaused else { return }
         let now = played(compensated: true)
         // 没有播放器来通知「播完了」，自己看钟
         if clockOnly, synthesisDone, now >= scheduledEnd { return finish() }

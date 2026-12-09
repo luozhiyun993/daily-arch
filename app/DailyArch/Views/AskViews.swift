@@ -380,10 +380,39 @@ private struct AskInput: View {
     var focusOnAppear = false
     let submit: () -> Void
 
+    #if !os(macOS)
     @FocusState private var focused: Bool
+    #endif
     @Environment(AskModel.self) private var asks: AskModel?
 
     var body: some View {
+        field
+            .frame(minHeight: 34)
+            .background(Palette.card, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 17, style: .continuous).strokeBorder(Palette.hairline) }
+    }
+
+    #if os(macOS)
+    /// Mac 上用自己包的文本框：写长了能滚，右边有滚动条（见 MacTextInput）。
+    private var field: some View {
+        MacTextInput(
+            text: $text, prompt: prompt, font: english ? Self.monoFont : .systemFont(ofSize: 14),
+            lineSpacing: english ? 4 : 0, lines: english ? 3...8 : 1...4,
+            focusOnAppear: focusOnAppear, identifier: "ask-input",
+            focusChanged: { asks?.typing = $0 }, submit: submit)
+            // 滚动条不贴着圆角的边；文字滚到上下两头时离外框有一点距离
+            .padding(.trailing, 3)
+            .padding(.vertical, 4)
+            .onDisappear { asks?.typing = false }
+    }
+
+    private static var monoFont: NSFont {
+        let descriptor = NSFontDescriptor(fontAttributes: [.family: Typeface.monoFamily])
+        return (Typeface.hasMono ? NSFont(descriptor: descriptor, size: 13) : nil)
+            ?? .monospacedSystemFont(ofSize: 13, weight: .regular)
+    }
+    #else
+    private var field: some View {
         TextField(prompt, text: $text, axis: .vertical)
             .textFieldStyle(.plain)
             .font(english ? .mono(13) : .system(size: 14))
@@ -394,9 +423,6 @@ private struct AskInput: View {
             .onSubmit(submit)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .frame(minHeight: 34)
-            .background(Palette.card, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-            .overlay { RoundedRectangle(cornerRadius: 17, style: .continuous).strokeBorder(Palette.hairline) }
             .accessibilityLabel(prompt)
             .accessibilityIdentifier("ask-input")
             .onChange(of: focused) { asks?.typing = focused }
@@ -410,6 +436,7 @@ private struct AskInput: View {
                 }
             }
     }
+    #endif
 }
 
 /// 一行放不下就折到下一行的排列，用来放那几条可以勾选的要求。

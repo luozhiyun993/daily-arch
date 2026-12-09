@@ -985,6 +985,27 @@ final class OnboardingFlowTests: XCTestCase {
         wait("progress advances while reading") { percent() > 0 }
         shot("speak-1-progress")
 
+        // 暂停：进度停住，按钮变成「继续」；继续之后从停下的地方接着走
+        let pause = app.buttons["speak-pause"]
+        XCTAssertEqual(pause.label, "暂停朗读")
+        pause.tap()
+        XCTAssertEqual(pause.label, "继续朗读")
+        let held = percent()
+        sleep(3)
+        XCTAssertEqual(percent(), held, "nothing moves while paused")
+        XCTAssertTrue(app.buttons["停止朗读"].exists, "pausing is not stopping")
+        shot("speak-1b-paused")
+        pause.tap()
+        XCTAssertEqual(pause.label, "暂停朗读")
+        wait("reading goes on from where it paused") { percent() > held }
+        XCTAssertLessThan(percent(), held + 8, "resuming does not jump ahead")
+        // 暂停着的时候点下一句：跳过去，并且接着读
+        pause.tap()
+        let heldAgain = percent()
+        app.buttons["下一句"].tap()
+        XCTAssertEqual(pause.label, "暂停朗读", "skipping while paused starts reading again")
+        wait("reading goes on after skipping while paused") { percent() > heldAgain }
+
         // 下一句：连点三下，往前跳了一截
         let beforeSkip = percent()
         for _ in 0..<3 { app.buttons["下一句"].tap() }

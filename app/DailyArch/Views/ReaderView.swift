@@ -64,6 +64,17 @@ struct ReaderView: View {
                     withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .center) }
                 }
         }
+        #if os(macOS)
+        .background {
+            SpeechKeys(active: { speaker.batch == ref }) { key in
+                switch key {
+                case .back: speaker.skipBack()
+                case .forward: speaker.skipForward()
+                case .pause: speaker.togglePause()
+                }
+            }
+        }
+        #endif
     }
 
     private var page: some View {
@@ -238,7 +249,7 @@ struct ReaderView: View {
             }
             HStack(spacing: 10) {
                 if speaking {
-                    FaceView(size: 30, mood: .talking)
+                    FaceView(size: 30, mood: speaker.isPaused ? .idle : .talking)
                         .frame(width: 30, height: 30)
                 }
                 Button(speaking ? "停止朗读" : "朗读全文") {
@@ -322,7 +333,8 @@ private struct SpeechPreparation: View {
     }
 }
 
-/// 朗读全文时的那一行：上一句、进度条（可以点、可以拖）、下一句。
+/// 朗读全文时的那一行：上一句、暂停 / 继续、下一句，右边是进度条（可以点、可以拖）。
+/// Mac 上这三个按钮有快捷键：←、空格、→（见 SpeechKeys）。
 ///
 /// 进度按字数算（见 SpeechOutline），跳转都落在句子的开头：声音是边读边合成的，没有一条现成的时间轴可以拖。
 private struct SpeechTransport: View {
@@ -331,18 +343,30 @@ private struct SpeechTransport: View {
     @State private var scrubbing: Double?
 
     var body: some View {
+        let paused = speaker.isPaused
         HStack(spacing: 12) {
-            Button { speaker.skipBack() } label: {
-                Image(systemName: "backward.end.fill").font(.system(size: 12))
+            HStack(spacing: 6) {
+                Button { speaker.skipBack() } label: {
+                    Image(systemName: "backward.end.fill").font(.system(size: 12))
+                }
+                .buttonStyle(PillButtonStyle(square: true))
+                .accessibilityLabel("上一句")
+                .shortcutHint("上一句", key: "←")
+                Button { speaker.togglePause() } label: {
+                    Image(systemName: paused ? "play.fill" : "pause.fill").font(.system(size: 12))
+                }
+                .buttonStyle(PillButtonStyle(primary: paused, square: true))
+                .accessibilityLabel(paused ? "继续朗读" : "暂停朗读")
+                .accessibilityIdentifier("speak-pause")
+                .shortcutHint(paused ? "继续" : "暂停", key: "空格")
+                Button { speaker.skipForward() } label: {
+                    Image(systemName: "forward.end.fill").font(.system(size: 12))
+                }
+                .buttonStyle(PillButtonStyle(square: true))
+                .accessibilityLabel("下一句")
+                .shortcutHint("下一句", key: "→")
             }
-            .buttonStyle(PillButtonStyle(square: true))
-            .accessibilityLabel("上一句")
             bar
-            Button { speaker.skipForward() } label: {
-                Image(systemName: "forward.end.fill").font(.system(size: 12))
-            }
-            .buttonStyle(PillButtonStyle(square: true))
-            .accessibilityLabel("下一句")
         }
     }
 
@@ -388,6 +412,88 @@ private struct SpeechTransport: View {
         width > 0 ? Double(min(max(x / width, 0), 1)) : 0
     }
 }
+
+private extension View {
+    /// Mac 上鼠标停在按钮上时提示它的快捷键。
+    @ViewBuilder
+    func shortcutHint(_ title: String, key: String) -> some View {
+        #if os(macOS)
+        help("\(title)（\(key)）")
+        #else
+        self
+        #endif
+    }
+}
+
+#if os(macOS)
+/// 朗读全文时的快捷键：← 上一句，→ 下一句，空格 暂停 / 继续。
+///
+/// 这几个键没有修饰键，不能做成菜单那样的快捷键：那样在输入框里打空格、按方向键挪光标也会被截走。
+/// 所以是自己看这个窗口的按键：焦点在能打字的地方时不管，别的时候才当快捷键。
+private struct SpeechKeys: NSViewRepresentable {
+    enum Key { case back, forward, pause }
+
+    /// 现在是不是在朗读这一篇。不是的话按键照常交给系统。
+    let active: () -> Bool
+    let handle: (Key) -> Void
+
+    func makeNSView(context: Context) -> Catcher {
+        let view = Catcher()
+        view.active = active
+        view.handle = handle
+        return view
+    }
+
+    func updateNSView(_ view: Catcher, context: Context) {
+        view.active = active
+        view.handle = handle
+    }
+
+    final class Catcher: NSView {
+        var active: () -> Bool = { false }
+        var handle: (Key) -> Void = { _ in }
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stopWatching()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, self.takes(event) else { return event }
+                return nil
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+
+        private func stopWatching() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        private func takes(_ event: NSEvent) -> Bool {
+            // 只管这一页所在的窗口，上面盖着表单时也不管
+            guard let window, event.window === window, window.attachedSheet == nil else { return false }
+            guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
+            // 正在输入框里打字（包括输入法还没选完字的时候）
+            if let text = window.firstResponder as? NSText, text.isEditable { return false }
+            let key: Key
+            switch event.keyCode {
+            case 123: key = .back
+            case 124: key = .forward
+            case 49: key = .pause
+            default: return false
+            }
+            guard active() else { return false }
+            // 按住不放时只算一次
+            if !event.isARepeat { handle(key) }
+            return true
+        }
+    }
+}
+#endif
 
 /// 文章自带的重点词。可以直接加入复盘。
 private struct GlossaryCard: View {
