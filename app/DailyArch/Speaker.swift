@@ -51,8 +51,45 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     private(set) var preparation: Preparation?
     /// 暂停着：这一批还在（`batch` 不变），声音停在原地，继续时从停下的地方接着读。
     private(set) var isPaused = false
+    /// 被插进来的一小段朗读（点词、读一句）压在下面的那一批。只有能暂停的那种（文章）会被这样留着：
+    /// 这期间它在界面上还在，算暂停着，停在原地；那一小段读完或者被停掉，它回到 `batch`，仍然暂停着。
+    private(set) var held: Held?
+
+    /// 被压着的那一批停在了哪。
+    struct Held {
+        let batch: String
+        let progress: Double
+        let currentID: String?
+        let currentRange: Range<Int>?
+        fileprivate let queue: [Segment]
+        fileprivate let outline: SpeechOutline
+        fileprivate let voice: KokoroVoice?
+        fileprivate let cursor: SpeechOutline.Position
+        fileprivate let heardSince: Date?
+    }
 
     var isSpeaking: Bool { batch != nil }
+
+    // 界面问的是「我这一批」怎么样了。它被一小段别的压着的时候，`batch` 是那一小段的名字，所以不能只看 `batch`。
+
+    /// 这一批还在不在：正读着、暂停着，或者被一小段别的压着。
+    func isReading(_ name: String) -> Bool { batch == name || held?.batch == name }
+
+    /// 这一批是不是停着：暂停了，或者被一小段别的压着。
+    func isPaused(_ name: String) -> Bool { held?.batch == name || (batch == name && isPaused) }
+
+    /// 这一批读到了整篇的哪里，0 到 1。
+    func progress(of name: String) -> Double {
+        if let held, held.batch == name { return held.progress }
+        return batch == name ? progress : 0
+    }
+
+    /// 这一段里正在读（或者停在）哪个词。
+    func spokenRange(in id: String) -> Range<Int>? {
+        if currentID == id { return currentRange }
+        if let held, held.currentID == id { return held.currentRange }
+        return nil
+    }
 
     // MARK: 设置
 
@@ -109,6 +146,10 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     @ObservationIgnored private var queue: [Segment] = []
     @ObservationIgnored private var outline = SpeechOutline([])
     @ObservationIgnored private var voiceOverride: KokoroVoice?
+    /// 这一批能暂停（阅读页的朗读全文）。别的朗读插进来时它不会被丢掉，见 `held`。
+    @ObservationIgnored private var pausable = false
+    /// 暂停着，但排好队的声音已经没了（刚从 `held` 回来）：继续时要从 `cursor` 重新排。
+    @ObservationIgnored private var parked = false
     /// 现在读到的位置。
     @ObservationIgnored private var cursor = SpeechOutline.Position.start
     /// 现在这一句是什么时候开始响的。跳过去之后还没出声时为 nil。
@@ -192,11 +233,12 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
                 self?.settingsChanged()
             }
         }
-        // 耳机拔掉、来电话：停下来，不要自己接着读
+        // 耳机拔掉、来电话：全都停下来，不要自己接着读。被一个词压着的那一篇也不留：
+        // 这两个通知会来不止一次（中断开始和结束各一次），只停当前这一批的话，那一篇会先回来、下一次通知又被丢掉
         NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 if self?.batch != nil { Log.speech.notice("audio route changed, stopping") }
-                self?.stop()
+                self?.stopAll()
             }
         }
         #if os(iOS)
@@ -205,7 +247,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 if self?.batch != nil { Log.speech.notice("audio session interrupted, stopping") }
-                self?.stop()
+                self?.stopAll()
             }
         }
         #endif
@@ -214,17 +256,56 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     // MARK: 朗读
 
     /// voice 不传就用设置里选的那个；传了是试听。
-    func speak(_ segments: [Segment], batch: String, voice: KokoroVoice? = nil) {
+    /// pausable：这一批在界面上能暂停。读着或者暂停着它的时候再读一小段别的，它不会被丢掉，停在原地等着。
+    func speak(_ segments: [Segment], batch: String, voice: KokoroVoice? = nil, pausable: Bool = false) {
+        let keep = pausable ? nil : shelved(for: batch)
+        held = nil
         stop()
+        held = keep
         let usable = segments.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard !usable.isEmpty else { return }
+        guard !usable.isEmpty else { return bringBack() }
         activateSession()
         self.batch = batch
+        self.pausable = pausable
         queue = usable
         outline = SpeechOutline(usable.map(\.text))
         voiceOverride = voice
         Log.speech.notice("speak \(batch, privacy: .public): \(usable.count) segments, \(self.outline.sentenceCount) sentences, voice \((voice ?? Self.voice).id, privacy: .public), speed \(Self.speed)\(self.clockOnly ? ", clock only" : "", privacy: .public)")
         begin(at: .start)
+    }
+
+    /// 要读名叫 incoming 的一小段了：现在这一批（或者已经被压着的那一批）要不要留着。
+    private func shelved(for incoming: String) -> Held? {
+        if let held { return held.batch == incoming ? nil : held }
+        guard let current = batch, current != incoming, pausable else { return nil }
+        Log.speech.notice("set aside \(current, privacy: .public) at \(Int(self.progress * 100))% for \(incoming, privacy: .public)")
+        return Held(
+            batch: current, progress: progress, currentID: currentID, currentRange: currentRange,
+            queue: queue, outline: outline, voice: voiceOverride, cursor: cursor, heardSince: sentenceHeardSince)
+    }
+
+    /// 压着它的那一小段完了：被压着的那一批回来，暂停着，位置、高亮和进度都是放下时的样子。
+    private func bringBack() {
+        guard let held else { return }
+        self.held = nil
+        batch = held.batch
+        queue = held.queue
+        outline = held.outline
+        voiceOverride = held.voice
+        cursor = held.cursor
+        sentenceHeardSince = held.heardSince
+        currentID = held.currentID
+        currentRange = held.currentRange
+        progress = held.progress
+        pausable = true
+        isPaused = true
+        parked = true
+        Log.speech.notice("back to \(held.batch, privacy: .public) at \(Int(held.progress * 100))%, paused")
+    }
+
+    /// 上一句、下一句、进度条、暂停键管的是能暂停的那一批。它被一小段别的压着时，先把那一小段停掉，让它回来。
+    private func returnToHeld() {
+        if held != nil { stop() }
     }
 
     private func activateSession() {
@@ -350,6 +431,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
 
     /// 下一句。已经是最后一句时就是读完了。
     func skipForward() {
+        returnToHeld()
         guard batch != nil else { return }
         guard let next = outline.next(after: cursor) else { return stop() }
         begin(at: next)
@@ -358,6 +440,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
 
     /// 回退：这一句已经读了一会儿，就从句首重读；刚开头（或者刚跳过来还没出声）就退到上一句。
     func skipBack() {
+        returnToHeld()
         guard batch != nil else { return }
         if let since = sentenceHeardSince, Date().timeIntervalSince(since) > 1.5 {
             begin(at: outline.sentenceStart(cursor))
@@ -369,6 +452,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
 
     /// 跳到整篇的某个位置（0 到 1），从那里所在的那一句的开头读起。
     func seek(to fraction: Double) {
+        returnToHeld()
         guard batch != nil else { return }
         begin(at: outline.position(at: fraction))
         jumps += 1
@@ -388,7 +472,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
 
     /// 暂停。已经合成好排着队的声音都留着，继续时接着播。
     func pause() {
-        guard let batch, !isPaused else { return }
+        guard let batch, !isPaused, held == nil else { return }
         // 先记下停在哪：播放器一停就不报时间了
         frozen = played(compensated: false)
         isPaused = true
@@ -405,7 +489,13 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
 
     /// 从暂停的地方接着读。
     func resume() {
+        returnToHeld()
         guard let batch, isPaused else { return }
+        // 中间读过一小段别的，原来排好队的声音已经没了：从停下的那个词重新排
+        if parked {
+            Log.speech.notice("resume \(batch, privacy: .public) after reading something else")
+            return begin(at: cursor)
+        }
         let at = frozen ?? 0
         isPaused = false
         frozen = nil
@@ -428,17 +518,34 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func togglePause() {
-        if isPaused { resume() } else { pause() }
+        // 被压着的那一批在界面上是暂停着的，按一下是要接着读它
+        if isPaused || held != nil { resume() } else { pause() }
     }
 
     func speak(_ text: String, id: String) {
         speak([Segment(id: id, text: text)], batch: id)
     }
 
+    /// 停掉正在出声的这一批。它要是压着另一批（见 `held`），那一批回来，暂停着。
     func stop() {
         guard let batch else { return }
         Log.speech.notice("stop \(batch, privacy: .public) at \(Int(self.progress * 100))%")
         reset()
+    }
+
+    /// 不读这一批了，不管它正读着、暂停着，还是被一小段别的压着。别的朗读不受影响。
+    func stop(batch name: String) {
+        if let held, held.batch == name {
+            Log.speech.notice("stop \(name, privacy: .public) at \(Int(held.progress * 100))% (it was set aside)")
+            self.held = nil
+        }
+        if batch == name { stop() }
+    }
+
+    /// 全都停下，被压着的那一批也不留。
+    func stopAll() {
+        held = nil
+        stop()
     }
 
     /// 读到头了。
@@ -447,8 +554,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         reset()
     }
 
-    func toggle(_ segments: [Segment], batch: String) {
-        if self.batch == batch { stop() } else { speak(segments, batch: batch) }
+    func toggle(_ segments: [Segment], batch: String, pausable: Bool = false) {
+        if isReading(batch) { stop(batch: batch) } else { speak(segments, batch: batch, pausable: pausable) }
     }
 
     /// 提前把模型加载好，免得第一次点朗读时多等一两秒。
@@ -461,7 +568,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
 
     /// App 退到后台时调用：停止朗读，把模型占的三四百 MB 内存还给系统。
     func releaseMemory() {
-        stop()
+        stopAll()
         preparing?.cancel()
         preparing = nil
         refreshPreparation()
@@ -627,7 +734,10 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         print("SPEAK_TEST start voice=\(Self.voice.id) kokoro=\(kokoroProblem ?? "ok")")
         report = { print("SPEAK_TEST \($0) after \(elapsed())s") }
         defer { report = nil }
-        speak(text, id: "self-test")
+        // DA_SPEAK_TEST_ASIDE=一个词：读到第三个词时插进来读它（和上面的暂停一起用，就是先暂停再读它）。
+        // 看的是原来那一批还在、停在原地，这个词读完之后能从停下的地方接着读
+        var aside = ProcessInfo.processInfo.environment["DA_SPEAK_TEST_ASIDE"].flatMap { $0.isEmpty ? nil : $0 }
+        speak([Segment(id: "self-test", text: text)], batch: "self-test", pausable: aside != nil)
         var last: Range<Int>?
         var heard = false
         // DA_SPEAK_TEST_PAUSE=秒数：读到第三个词时暂停这么久再继续，看暂停期间高亮不动、继续之后接着往下走
@@ -640,7 +750,23 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
                 last = range
                 words += 1
                 print("SPEAK_TEST \(elapsed())s \((text as NSString).substring(with: NSRange(location: range.lowerBound, length: range.count)))")
-                if words == 3, let seconds = pauseFor {
+                if words == 3, let word = aside {
+                    aside = nil
+                    if pauseFor != nil { pause() }
+                    pauseFor = nil
+                    let at = progress(of: "self-test")
+                    print("SPEAK_TEST aside at \(elapsed())s, paused before it: \(isPaused)")
+                    speak(word, id: "self-test-aside")
+                    print("SPEAK_TEST during aside: batch=\(batch ?? "nil") still reading=\(isReading("self-test")) paused=\(isPaused("self-test")) progress kept=\(progress(of: "self-test") == at) highlight kept=\(spokenRange(in: "self-test") == last)")
+                    while batch == "self-test-aside", Date().timeIntervalSince(started) < 60 {
+                        try? await Task.sleep(for: .milliseconds(15))
+                    }
+                    print("SPEAK_TEST aside over at \(elapsed())s: batch=\(batch ?? "nil") paused=\(isPaused) progress kept=\(progress == at) highlight kept=\(currentRange == last)")
+                    try? await Task.sleep(for: .seconds(1))
+                    print("SPEAK_TEST resuming at \(elapsed())s, moved while waiting: \(currentRange != last)")
+                    last = nil // 继续是从停下的那个词重新读的，它会再报一次
+                    resume()
+                } else if words == 3, let seconds = pauseFor {
                     pauseFor = nil
                     pause()
                     print("SPEAK_TEST paused at \(elapsed())s")
@@ -662,12 +788,14 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         queue = []
         outline = SpeechOutline([])
         voiceOverride = nil
+        pausable = false
         cursor = .start
         sentenceHeardSince = nil
         progress = 0
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         #endif
+        bringBack()
     }
 
     /// 停掉正在合成和播放的声音，但这一批朗读还在（接下来会从别的位置重新开始）。
@@ -685,6 +813,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         synthesisDone = false
         clockStart = nil
         isPaused = false
+        parked = false
         frozen = nil
         resumedFrom = 0
         if !ids.isEmpty {

@@ -66,7 +66,7 @@ struct ReaderView: View {
         }
         #if os(macOS)
         .background {
-            SpeechKeys(active: { speaker.batch == ref }) { key in
+            SpeechKeys(active: { speaker.isReading(ref) }) { key in
                 switch key {
                 case .back: speaker.skipBack()
                 case .forward: speaker.skipForward()
@@ -110,7 +110,7 @@ struct ReaderView: View {
             if let article = model.article { speaker.open(Speaker.texts(of: article), name: ref) }
         }
         .onDisappear {
-            if speaker.batch == ref { speaker.stop() }
+            speaker.stop(batch: ref)
             speaker.close(name: ref)
         }
         .toolbar {
@@ -239,24 +239,25 @@ struct ReaderView: View {
 
     /// 底部：朗读全文，和「读完了」。朗读的时候上面多一行进度。
     private func bottomBar(_ article: Article) -> some View {
-        let speaking = speaker.batch == ref
+        // 暂停着去读一个词、一句话的时候，这一篇还在（只是被压着），进度那一行不能收起
+        let speaking = speaker.isReading(ref)
         let read = learning.snapshot.done.contains(ref)
         return VStack(spacing: 6) {
             if speaking {
-                SpeechTransport()
+                SpeechTransport(batch: ref)
             } else if let preparation = speaker.preparation, preparation.name == ref {
                 SpeechPreparation(state: preparation)
             }
             HStack(spacing: 10) {
                 if speaking {
-                    FaceView(size: 30, mood: speaker.isPaused ? .idle : .talking)
+                    FaceView(size: 30, mood: speaker.isPaused(ref) ? .idle : .talking)
                         .frame(width: 30, height: 30)
                 }
                 Button(speaking ? "停止朗读" : "朗读全文") {
                     let segments = Speaker.texts(of: article).enumerated().map { index, text in
                         Speaker.Segment(id: segmentID(index), text: text)
                     }
-                    speaker.toggle(segments, batch: ref)
+                    speaker.toggle(segments, batch: ref, pausable: true)
                 }
                 .buttonStyle(PillButtonStyle())
                 Spacer()
@@ -338,12 +339,14 @@ private struct SpeechPreparation: View {
 ///
 /// 进度按字数算（见 SpeechOutline），跳转都落在句子的开头：声音是边读边合成的，没有一条现成的时间轴可以拖。
 private struct SpeechTransport: View {
+    /// 管的是哪一批朗读。
+    let batch: String
     @Environment(Speaker.self) private var speaker
     /// 正在拖：手指下面的位置。松手才真的跳过去。
     @State private var scrubbing: Double?
 
     var body: some View {
-        let paused = speaker.isPaused
+        let paused = speaker.isPaused(batch)
         HStack(spacing: 12) {
             HStack(spacing: 6) {
                 Button { speaker.skipBack() } label: {
@@ -371,7 +374,7 @@ private struct SpeechTransport: View {
     }
 
     private var bar: some View {
-        let value = min(max(scrubbing ?? speaker.progress, 0), 1)
+        let value = min(max(scrubbing ?? speaker.progress(of: batch), 0), 1)
         let knob: CGFloat = scrubbing == nil ? 10 : 16
         return GeometryReader { geo in
             let width = geo.size.width

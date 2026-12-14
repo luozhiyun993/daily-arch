@@ -202,7 +202,7 @@ final class AppModel {
         _ = try await APIClient(credentials: next).devices()
         Log.app.notice("server changed to \(url.host() ?? "?", privacy: .public)")
         try credentialStore.save(next)
-        speaker.stop()
+        speaker.stopAll()
         activate(next)
     }
 
@@ -213,7 +213,7 @@ final class AppModel {
         let client = self.client
         let store = self.store
         let learningStore = self.learningStore
-        speaker.stop()
+        speaker.stopAll()
         Notifier.reset(userID: credentials?.userID)
         Task {
             if revoke { try? await client?.removeThisDevice() }

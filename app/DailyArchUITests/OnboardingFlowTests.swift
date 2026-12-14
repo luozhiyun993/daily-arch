@@ -999,6 +999,43 @@ final class OnboardingFlowTests: XCTestCase {
         XCTAssertEqual(pause.label, "暂停朗读")
         wait("reading goes on from where it paused") { percent() > held }
         XCTAssertLessThan(percent(), held + 8, "resuming does not jump ahead")
+        // 暂停着去读一个词（浮窗里的朗读）：这一篇还在，进度条不收起、停在原地；词读完之后仍然暂停着，继续时接着读
+        pause.tap()
+        let parked = percent()
+        let firstParagraph = element(containing: "A URL shortener maps a long address")
+        let meta = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "约 1 分钟")).firstMatch
+        // 页面还在开头时这一行的位置。后面跳句会带着页面滚，要在那之前记
+        let metaTop = meta.frame.minY
+        let speakWord = app.buttons["朗读"]
+        firstParagraph.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.08)).tap()
+        XCTAssertTrue(speakWord.waitForExistence(timeout: 10), "the word popover has a speak button")
+        speakWord.tap()
+        XCTAssertTrue(bar.exists, "reading a word while paused keeps the article's progress bar")
+        XCTAssertEqual(pause.label, "继续朗读")
+        shot("speak-1c-word-while-paused")
+        sleep(4) // 等这个词读完
+        XCTAssertTrue(speakWord.exists, "the word has been read")
+        XCTAssertTrue(bar.exists, "the progress bar is still there after the word")
+        XCTAssertEqual(percent(), parked, "the article stays where it was paused")
+        XCTAssertEqual(pause.label, "继续朗读", "the article is still paused after the word")
+        XCTAssertEqual(app.buttons.matching(identifier: "停止朗读").count, 1, "the article can still be stopped")
+        meta.tap() // 收起浮窗
+        pause.tap()
+        XCTAssertEqual(pause.label, "暂停朗读")
+        wait("reading goes on from where it paused, after the word") { percent() > parked }
+        XCTAssertLessThan(percent(), parked + 8, "resuming after the word does not jump ahead")
+        // 正读着的时候读一个词：这一篇停下来等着，不会被丢掉；这时点下一句管的还是这一篇
+        firstParagraph.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.08)).tap()
+        XCTAssertTrue(speakWord.waitForExistence(timeout: 10))
+        speakWord.tap()
+        XCTAssertTrue(bar.exists, "reading a word while the article plays keeps the progress bar")
+        XCTAssertEqual(pause.label, "继续朗读", "the article waits while the word is read")
+        let waiting = percent()
+        app.buttons["下一句"].tap()
+        XCTAssertEqual(pause.label, "暂停朗读", "skipping takes the article up again")
+        wait("reading goes on after skipping away from the word") { percent() > waiting }
+        meta.tap()
+
         // 暂停着的时候点下一句：跳过去，并且接着读
         pause.tap()
         let heldAgain = percent()
@@ -1030,8 +1067,6 @@ final class OnboardingFlowTests: XCTestCase {
         wait("reading resumes after going back") { percent() > back }
 
         // 点进度条靠后的位置：跳到那附近的一句开头，页面跟着滚到那一段
-        let meta = element(containing: "约 1 分钟")
-        let metaTop = meta.frame.minY
         bar.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)).tap()
         let sought = percent()
         XCTAssertGreaterThan(sought, 55)

@@ -327,7 +327,7 @@ struct EnglishText: View {
     }
 
     private func speakingTokens(_ tokens: [TextToken]) -> Set<Int> {
-        guard let speaker, speaker.currentID == id, let range = speaker.currentRange else { return [] }
+        guard let range = speaker?.spokenRange(in: id) else { return [] }
         return Self.words(tokens, in: range)
     }
 
