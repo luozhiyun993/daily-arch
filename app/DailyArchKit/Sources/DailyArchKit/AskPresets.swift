@@ -75,7 +75,8 @@ public struct AskPreset: Codable, Identifiable, Hashable, Sendable {
         for (index, preset) in presets.prefix(maxCount).enumerated() {
             lines.append("\(index + 1). \(preset.prompt.prefix(maxPrompt))")
         }
-        lines.append("格式：改好的完整英文单独占一行，以「> 」开头（有几个版本就写几行，本来就没问题就原样写一行）。"
+        lines.append("格式：先写改好的完整英文，每一行都以「> 」开头。我写了几段就写几行，一段一行，"
+            + "第二段起每一段前面同样要有「> 」（要给不止一个版本时，每个版本的每一段也各占一行；本来就没问题的段落原样写）。"
             + "然后用简体中文逐条说明，每条一行，以「- 」开头：先写原来的片段，再写「→」，再写改后的片段，最后写原因。不要客套。")
         return lines.joined(separator: "\n")
     }
@@ -89,9 +90,17 @@ public enum AskAnswerLine: Equatable, Sendable {
     case english(String)
 
     /// 把回答按行拆开。空行丢掉。
-    public static func parse(_ answer: String) -> [AskAnswerLine] {
+    ///
+    /// 改写有好几段时，AI 常常只在第一段前面写「> 」，后面几段就是普通的一行。
+    /// 所以紧跟在英文句子后面、整行都是英文的，也算英文句子。
+    ///
+    /// `unfinished`：回答还在往外蹦字。这时最后一行可能没写完（先到的是英文，后面才是中文），
+    /// 先不按上面那条规则把它算成英文句子，等这一行写完再说，免得它一会儿是一块、一会儿又不是。
+    public static func parse(_ answer: String, unfinished: Bool = false) -> [AskAnswerLine] {
         var out: [AskAnswerLine] = []
-        for raw in answer.split(whereSeparator: \.isNewline) {
+        let lines = answer.split(whereSeparator: \.isNewline)
+        let open = unfinished && answer.last?.isNewline == false
+        for (number, raw) in lines.enumerated() {
             var line = raw.trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty else { continue }
             if let match = line.firstMatch(of: #/^(>\s*)+/#) {
@@ -100,12 +109,16 @@ public enum AskAnswerLine: Equatable, Sendable {
                 if !english.isEmpty { out.append(.english(english)) }
                 continue
             }
+            if case .english = out.last, !(open && number == lines.count - 1), looksEnglish(line) {
+                out.append(.english(plain(line)))
+                continue
+            }
             var marker: String?
             var heading = false
             if let match = line.firstMatch(of: #/^[-*•]\s+/#) {
                 marker = "•"
                 line.removeSubrange(match.range)
-            } else if let match = line.firstMatch(of: #/^(\d{1,2})[.)、]\s*/#) {
+            } else if let match = line.firstMatch(of: #/^(\d{1,2})[.)、](?!\d)\s*/#) {
                 marker = "\(match.1)."
                 line.removeSubrange(match.range)
             } else if let match = line.firstMatch(of: #/^\#{1,6}\s+/#) {
@@ -115,6 +128,22 @@ public enum AskAnswerLine: Equatable, Sendable {
             out.append(.text(marker: marker, content: line, heading: heading))
         }
         return out
+    }
+
+    /// 这一行是不是一段英文：没有中文，不是列表、标题，也不是「原来 → 改后」那样的说明或以冒号结尾的小标题
+    /// （小标题常常整个加粗，所以去掉外面的标记再看）。要有好几个词；只有一两个词的（Thanks! / Best,）
+    /// 得以句末的标点或逗号结尾才算，免得把 Notes 这样的小标题也算进来。
+    static func looksEnglish(_ line: String) -> Bool {
+        guard line.firstMatch(of: #/^([-*•]\s|\d{1,2}[.)、](?!\d)|\#{1,6}\s)/#) == nil else { return false }
+        guard let last = plain(line).last, last != ":" else { return false }
+        var letters = 0, spaces = 0
+        for scalar in line.unicodeScalars {
+            if Tokenizer.isCJK(scalar.value) || Tokenizer.isArrow(scalar.value) { return false }
+            if scalar.isASCII, scalar.properties.isAlphabetic { letters += 1 }
+            if scalar == " " { spaces += 1 }
+        }
+        if letters >= 4 && spaces >= 1 { return true }
+        return letters >= 2 && ".!?,\"”'’)".contains(last)
     }
 
     /// 去掉包在一句英文外面的加粗、行内代码和引号。

@@ -31,6 +31,8 @@ final class WordSelection {
         /// 这段文字的中文（整段只有一句时才用得上）。
         var zh: String?
         var origin: TextOrigin
+        /// 能不能就它提问。提问卡片里的文字不能：要问就在那一串里接着问。
+        var canAsk = true
         /// 在浮窗宿主坐标系里的位置。
         var frame: CGRect
         /// 它上方到滚动区域可见范围顶端还有多少空间，用来决定浮窗放上面还是下面。
@@ -138,8 +140,16 @@ struct EnglishText: View {
     var size: CGFloat = 15
     var weight: Font.Weight = .regular
     var color: Color = Palette.ink
+    /// 英文学习内容用等宽字体。提问卡片里夹着中文的说明用系统字体。
+    var mono = true
+    /// 行距。不给就跟着字号走。
+    var lineSpacing: CGFloat?
     /// 遮住的文字不能点。
     var interactive = true
+    /// 行内标记（加粗、斜体、行内代码）要不要解析。用户自己打的字不解析。
+    var markup = true
+    /// 提问卡片里的文字（问和答）：没有分好的句子，长按时自己估一句；下面不再挂提问，浮窗里也没有「提问」。
+    var aside = false
 
     @Environment(WordSelection.self) private var selection: WordSelection?
     @Environment(Speaker.self) private var speaker: Speaker?
@@ -151,22 +161,22 @@ struct EnglishText: View {
     @State private var dragging: Range<Int>?
     @State private var track = DragTrack()
 
-    private var tokens: [TextToken] { Tokenizer.tokens(source) }
+    private var tokens: [TextToken] { Tokenizer.tokens(source, markup: markup) }
 
     var body: some View {
         let tokens = self.tokens
         let plain = tokens.map(\.text).joined()
         // 遮住练习的时候不显示提问，免得把答案露出来
-        let threads = interactive ? (learning?.snapshot.asks[id] ?? []) : []
-        let draft = interactive && asks?.draft?.segment == id ? asks?.draft : nil
+        let threads = interactive && !aside ? (learning?.snapshot.asks[id] ?? []) : []
+        let draft = interactive && !aside && asks?.draft?.segment == id ? asks?.draft : nil
         let renderer = StudyTextRenderer(
             selected: selectedTokens(tokens), speaking: speakingTokens(tokens),
             asked: askedTokens(tokens, plain, threads, draft),
             saved: savedTokens(tokens), drawing: drawingTokens(tokens), progress: underline)
         VStack(alignment: .leading, spacing: 8) {
             build(tokens)
-                .font(.mono(size, weight: weight))
-                .lineSpacing(size * 0.5)
+                .font(mono ? .mono(size, weight: weight) : .system(size: size, weight: weight))
+                .lineSpacing(lineSpacing ?? size * 0.5)
                 .foregroundStyle(color)
                 .fixedSize(horizontal: false, vertical: true)
                 .textRenderer(renderer)
@@ -183,10 +193,14 @@ struct EnglishText: View {
                     withAnimation(.easeOut(duration: 0.55)) { underline = 1 }
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(InlineMarkdown.plain(source))
+                .accessibilityLabel(plain)
             if !threads.isEmpty || draft != nil {
                 AskStack(threads: threads, draft: draft)
             }
+        }
+        // 提问卡片收起、删掉、重新回答时，里面的文字没了，指着它的浮窗跟着收起
+        .onDisappear {
+            if aside, selection?.target?.segmentID == id { selection?.clear() }
         }
     }
 
@@ -291,7 +305,10 @@ struct EnglishText: View {
             var piece = Text(verbatim: token.text)
             if token.bold { piece = piece.fontWeight(.bold) }
             if token.italic { piece = piece.italic() }
-            if token.code { piece = piece.foregroundStyle(Palette.clayText) }
+            if token.code {
+                piece = piece.foregroundStyle(Palette.clayText)
+                if !mono { piece = piece.font(.mono(size - 1, weight: weight)) }
+            }
             if token.isWord { piece = piece.customAttribute(WordAttribute(index: index)) }
             text = text + piece
         }
@@ -373,8 +390,20 @@ struct EnglishText: View {
     }
 
     private func sentence(at offset: Int, _ touch: Touch) -> (range: Range<Int>, text: String) {
-        let range = Tokenizer.sentenceRange(at: offset, in: touch.plain, sentences: sentences)
+        let range = aside
+            ? Tokenizer.looseSentenceRange(at: offset, in: touch.plain)
+            : Tokenizer.sentenceRange(at: offset, in: touch.plain, sentences: sentences)
         return (range, Tokenizer.substring(touch.plain, range).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// 选中的内容所在的那一段。提问卡片里用户写的话可能有好几段，只取选中的那一段，不把整条都当上下文。
+    private func paragraph(around range: Range<Int>, _ touch: Touch) -> String {
+        guard aside else { return touch.plain }
+        let ns = touch.plain as NSString
+        let location = max(0, min(range.lowerBound, ns.length))
+        let length = max(0, min(range.upperBound, ns.length) - location)
+        return ns.substring(with: ns.lineRange(for: NSRange(location: location, length: length)))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// 把选中的范围记成当前的目标。`anchor` 是选中的文字占的那一块，浮窗贴着它。
@@ -387,8 +416,8 @@ struct EnglishText: View {
         let wholeIsOneSentence = sentence.text.count >= touch.plain.trimmingCharacters(in: .whitespacesAndNewlines).count
         return .init(
             kind: kind, segmentID: id, range: range, text: text, sentence: sentence.text,
-            sentenceRange: sentence.range, paragraph: touch.plain,
-            zh: wholeIsOneSentence && kind != .phrase ? zh : nil, origin: origin,
+            sentenceRange: sentence.range, paragraph: paragraph(around: range, touch),
+            zh: wholeIsOneSentence && kind != .phrase ? zh : nil, origin: origin, canAsk: !aside,
             frame: anchor.offsetBy(dx: space.x, dy: space.y), roomAbove: viewportTop + anchor.minY)
     }
 
@@ -639,7 +668,7 @@ private struct WordPopover: View {
     /// 就选中的这段文字向 AI 提问：浮窗收起，提问卡片出现在这一段的下面。
     @ViewBuilder
     private var askButton: some View {
-        if let asks, let ref = target.origin.ref {
+        if let asks, target.canAsk, let ref = target.origin.ref {
             Button("提问") {
                 asks.begin(.init(
                     ref: ref, title: target.origin.title, segment: target.segmentID, range: target.range,

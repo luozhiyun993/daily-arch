@@ -90,10 +90,11 @@ public struct TextToken: Hashable, Sendable {
 
 public enum Tokenizer {
     /// 把一段带行内标记的文字切成块。连起来就是去掉标记后的纯文本。
-    public static func tokens(_ source: String) -> [TextToken] {
+    /// `markup` 为 false 时不解析标记，星号和反引号原样留着（用户自己打的字）。
+    public static func tokens(_ source: String, markup: Bool = true) -> [TextToken] {
         var out: [TextToken] = []
         var offset = 0
-        for span in InlineMarkdown.parse(source) {
+        for span in markup ? InlineMarkdown.parse(source) : [InlineSpan(text: source)] {
             for piece in split(span.text) {
                 out.append(TextToken(
                     text: piece.text, isWord: piece.isWord, start: offset,
@@ -155,6 +156,128 @@ public enum Tokenizer {
             cursor = found.location + found.length
         }
         return whole
+    }
+
+    /// 没有分好的句子时（提问卡片里的问和答），估出某个位置所在的英文句子。
+    ///
+    /// 先取这个位置前后连着的那段英文：碰到中文、全角标点、箭头、换行就停，
+    /// 因为回答里常见的是「原来的片段 → 改后的片段：中文说明」。
+    /// 再在这段里按句号、问号、叹号断句，规则和服务端分句一样保守。最后去掉两头的空白和落单的引号、括号。
+    public static func looseSentenceRange(at offset: Int, in plain: String) -> Range<Int> {
+        let units = Array(plain.utf16)
+        guard !units.isEmpty else { return 0..<0 }
+        let at = max(0, min(offset, units.count - 1))
+        guard !isBarrier(units[at]) else { return at..<(at + 1) }
+        var lower = at, upper = at + 1
+        while lower > 0, !isBarrier(units[lower - 1]) { lower -= 1 }
+        while upper < units.count, !isBarrier(units[upper]) { upper += 1 }
+
+        var start = lower
+        var i = lower
+        while i < upper {
+            guard isTerminator(units[i]) else {
+                i += 1
+                continue
+            }
+            var j = i + 1
+            while j < upper, isTerminator(units[j]) { j += 1 }
+            while j < upper, closers.contains(units[j]) { j += 1 }
+            if j < upper {
+                var next = j
+                while next < upper, isSpace(units[next]) { next += 1 }
+                let notAnEnd = !isSpace(units[j]) // 3.5、example.com、U.S.A
+                    || (units[i] == period && j == i + 1 && endsWithAbbreviation(units[start..<i]))
+                    || (next < upper && character(units[next])?.isLowercase == true) // 后面接小写，多半不是句末
+                if notAnEnd {
+                    i = j
+                    continue
+                }
+            }
+            if at < j { break }
+            start = j
+            i = j
+        }
+        var end = upper
+        if i < upper {
+            // 停在了包含这个位置的那一句的句末
+            var j = i + 1
+            while j < upper, isTerminator(units[j]) { j += 1 }
+            while j < upper, closers.contains(units[j]) { j += 1 }
+            end = j
+        }
+        let tidy = tidied(start..<end, units)
+        return tidy.isEmpty ? at..<(at + 1) : tidy
+    }
+
+    private static let period: UInt16 = 0x2E
+    private static let openers = Array("\"“‘'([".utf16)
+    private static let closers = Array("\"”’')]".utf16)
+    private static let abbreviations: Set<String> = [
+        "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "e.g", "i.e", "fig", "inc", "ltd", "u.s", "u.k",
+    ]
+
+    private static func character(_ unit: UInt16) -> Character? {
+        UnicodeScalar(unit).map(Character.init)
+    }
+
+    private static func isSpace(_ unit: UInt16) -> Bool { unit == 0x20 || unit == 0x09 || unit == 0xA0 }
+    private static func isTerminator(_ unit: UInt16) -> Bool { unit == 0x2E || unit == 0x21 || unit == 0x3F }
+
+    /// 一段英文到这里为止：换行、箭头、中日韩文字和全角标点。表情（代理对、变体选择符）不算。
+    private static func isBarrier(_ unit: UInt16) -> Bool {
+        if unit == 0x0A || unit == 0x0D || unit == 0x2028 || unit == 0x2029 { return true }
+        return isArrow(UInt32(unit)) || isCJK(UInt32(unit))
+    }
+
+    /// 中日韩的文字和标点、全角字符。表情和它的变体选择符（U+FE0F）不在里面。
+    static func isCJK(_ value: UInt32) -> Bool {
+        switch value {
+        case 0x2E80...0xA4CF, 0xAC00...0xD7AF, 0xF900...0xFAFF, 0xFE30...0xFE4F, 0xFF00...0xFFEF, 0x2_0000...0x3_FFFF:
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func isArrow(_ value: UInt32) -> Bool { (0x2190...0x21FF).contains(value) }
+
+    private static func isWordUnit(_ unit: UInt16) -> Bool {
+        guard let c = character(unit) else { return true }
+        return c.isLetter || c.isNumber
+    }
+
+    /// 句点前的那个词是不是缩写，或者单个大写字母（人名首字母）。
+    private static func endsWithAbbreviation(_ units: ArraySlice<UInt16>) -> Bool {
+        var i = units.endIndex
+        while i > units.startIndex, units[i - 1] == period || (character(units[i - 1])?.isLetter ?? false) { i -= 1 }
+        let word = String(decoding: units[i..<units.endIndex], as: UTF16.self)
+        if word.count == 1, word.first?.isUppercase == true { return true }
+        return abbreviations.contains(word.lowercased())
+    }
+
+    /// 去掉两头的空白、零碎的标点，和只有一半的引号、括号；整段被一对引号包着时把引号也去掉。
+    private static func tidied(_ range: Range<Int>, _ units: [UInt16]) -> Range<Int> {
+        var lo = range.lowerBound, hi = range.upperBound
+        var changed = true
+        while changed, lo < hi {
+            changed = false
+            while lo < hi, !isWordUnit(units[lo]), !openers.contains(units[lo]) { lo += 1 }
+            while hi > lo, !isWordUnit(units[hi - 1]), !isTerminator(units[hi - 1]), !closers.contains(units[hi - 1]) { hi -= 1 }
+            guard lo < hi else { break }
+            if let k = openers.firstIndex(of: units[lo]), !units[(lo + 1)..<hi].contains(closers[k]) {
+                lo += 1
+                changed = true
+            } else if let k = closers.firstIndex(of: units[hi - 1]), !units[lo..<(hi - 1)].contains(openers[k]) {
+                hi -= 1
+                changed = true
+            } else if hi - lo > 2, let k = openers.firstIndex(of: units[lo]), units[hi - 1] == closers[k],
+                      !units[(lo + 1)..<(hi - 1)].contains(where: { $0 == openers[k] || $0 == closers[k] }) {
+                lo += 1
+                hi -= 1
+                changed = true
+            }
+        }
+        return lo..<max(lo, hi)
     }
 
     /// 取纯文本里的一段。

@@ -3,6 +3,7 @@ import SwiftUI
 
 // 划词提问的卡片。它们直接排在被提问的那一段正文下面，像批注一样跟着正文走：
 // 平时收成一行，点开是一问一答，下面可以接着追问。
+// 问和答里的英文和正文一样可以点词、长按选句、拖选短语（用的就是 EnglishText），只是不能再就它提问。
 
 /// 一段正文下面的全部提问：已有的串，加上正在写的新提问。
 struct AskStack: View {
@@ -78,8 +79,10 @@ private struct AskFrame<Actions: View, Content: View>: View {
     @ViewBuilder var actions: Actions
     @ViewBuilder var content: Content
 
+    @Environment(WordSelection.self) private var selection: WordSelection?
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top, spacing: 8) {
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(Palette.lavender)
@@ -94,11 +97,12 @@ private struct AskFrame<Actions: View, Content: View>: View {
             .fixedSize(horizontal: false, vertical: true)
             content
         }
-        .padding(12)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Palette.ivory, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.hairline) }
-        .onTapGesture {} // 点卡片内部不算点在正文的空白处
+        // 点卡片里的空白处：收起浮窗（问和答里的词也能点出浮窗）。点击到这里为止，不再往外传
+        .onTapGesture { selection?.clear() }
     }
 }
 
@@ -158,7 +162,7 @@ private struct AskCard: View {
         } content: {
             ForEach(Array(thread.messages.enumerated()), id: \.offset) { index, message in
                 switch message.role {
-                case .user: QuestionBubble(message: message)
+                case .user: QuestionBubble(message: message, id: "ask-\(thread.id)-\(index)", source: source)
                 case .assistant:
                     AnswerView(
                         text: message.text, talking: false, speakID: "ask-\(thread.id)-\(index)",
@@ -477,19 +481,19 @@ struct FlowLayout: Layout {
 /// 用户的一条：提问，或者自己写的英文回答（下面标着要 AI 怎么改）。
 private struct QuestionBubble: View {
     let message: AskThread.Message
+    /// 这一条的标识：选中状态靠它对应。
+    let id: String
+    let source: TextOrigin
 
     var body: some View {
         let presets = message.presets ?? []
-        VStack(alignment: .trailing, spacing: 3) {
-            Text(message.text)
-                .font(presets.isEmpty ? .system(size: 14) : .mono(13))
-                .foregroundStyle(Palette.ink)
-                .lineSpacing(presets.isEmpty ? 3 : 4)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+        VStack(alignment: .trailing, spacing: 5) {
+            EnglishText(
+                id: id, source: message.text, origin: source, size: presets.isEmpty ? 14 : 13,
+                mono: !presets.isEmpty, lineSpacing: presets.isEmpty ? 5 : 6, markup: false, aside: true)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
                 .background(Palette.bubble, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
             if !presets.isEmpty {
                 Text(presets.map(\.title).joined(separator: " · "))
                     .font(.system(size: 11))
@@ -497,7 +501,7 @@ private struct QuestionBubble: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 36)
+        .padding(.leading, 28)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(presets.isEmpty
             ? "问：\(message.text)"
@@ -505,7 +509,7 @@ private struct QuestionBubble: View {
     }
 }
 
-/// AI 的一条回答：前面是笑脸，正在回答时嘴在动。
+/// AI 的一条回答：上面是笑脸，正在回答时嘴在动；内容在它下面，用满卡片的宽度。
 private struct AnswerView: View {
     let text: String
     let talking: Bool
@@ -515,15 +519,18 @@ private struct AnswerView: View {
     let mine: String?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            FaceView(size: 20, color: Palette.lavender, mood: talking ? .talking : .idle)
-                .frame(width: 20, height: 22)
-            if text.isEmpty {
-                ProgressView()
-                    .controlSize(.small)
-                    .frame(height: 20)
-                    .accessibilityLabel("正在回答")
-            } else {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                FaceView(size: 20, color: Palette.lavender, mood: talking ? .talking : .idle)
+                    .frame(width: 20, height: 22)
+                if text.isEmpty {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(height: 20)
+                        .accessibilityLabel("正在回答")
+                }
+            }
+            if !text.isEmpty {
                 AnswerText(text: text, live: talking, speakID: speakID, source: source, mine: mine)
             }
         }
@@ -531,8 +538,8 @@ private struct AnswerView: View {
     }
 }
 
-/// 把回答排出来：加粗、行内代码、列表；以「> 」开头的英文句子单独成块，可以朗读、复制、加入复盘。
-/// 别的标记按原样显示。
+/// 把回答排出来：加粗、斜体、行内代码、列表；英文句子（以「> 」开头的，和紧跟在它后面的英文段落）单独成块，
+/// 可以朗读、复制、加入复盘。别的标记按原样显示。回答说完之后，里面的英文可以点词、选句。
 struct AnswerText: View {
     let text: String
     /// 还在往外蹦字：句子可能没写完，先不给操作按钮。
@@ -542,40 +549,28 @@ struct AnswerText: View {
     var mine: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(AskAnswerLine.parse(text).enumerated()), id: \.offset) { index, line in
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(AskAnswerLine.parse(text, unfinished: live).enumerated()), id: \.offset) { index, line in
                 switch line {
                 case .english(let sentence):
                     AnswerSentence(
                         text: sentence, speakID: "\(speakID)-\(index)", source: source, mine: mine, live: live)
-                        .padding(.vertical, 2)
                 case .text(let marker, let content, let heading):
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         if let marker {
                             Text(marker)
                                 .font(.system(size: 14).monospacedDigit())
                                 .foregroundStyle(Palette.clayText)
                         }
-                        Text(Self.styled(content, heading: heading))
-                            .font(.system(size: 14))
-                            .lineSpacing(4)
-                            .foregroundStyle(Palette.ink)
-                            .fixedSize(horizontal: false, vertical: true)
+                        EnglishText(
+                            id: "\(speakID)-\(index)", source: content, origin: source, size: 14,
+                            weight: heading ? .semibold : .regular, mono: false, lineSpacing: 6,
+                            interactive: !live, aside: true)
                     }
-                    .accessibilityElement(children: .combine)
+                    .padding(.top, heading && index > 0 ? 4 : 0)
                 }
             }
         }
-        .textSelection(.enabled)
-    }
-
-    static func styled(_ line: String, heading: Bool) -> AttributedString {
-        var content = (try? AttributedString(
-            markdown: line,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)))
-            ?? AttributedString(line)
-        if heading { content.inlinePresentationIntent = .stronglyEmphasized }
-        return content
     }
 }
 
@@ -589,29 +584,29 @@ private struct AnswerSentence: View {
 
     @Environment(LearningModel.self) private var learning
 
+    /// 去掉行内标记的句子：显示、朗读、复制、收进记忆本的都是它。
+    private var sentence: String { InlineMarkdown.plain(text) }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(text)
-                .font(.mono(14))
-                .lineSpacing(5)
-                .foregroundStyle(Palette.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityLabel(text)
+        VStack(alignment: .leading, spacing: 12) {
+            // 标识和朗读按钮的一样，读到的词跟着高亮
+            EnglishText(
+                id: speakID, source: text, origin: source, size: 14, lineSpacing: 6,
+                interactive: !live, aside: true)
             if !live {
                 HStack(spacing: 8) {
-                    let saved = learning.snapshot.isSaved(.sentence, text)
+                    let saved = learning.snapshot.isSaved(.sentence, sentence)
                     Button(saved ? "已加入" : "加入复盘") { Task { await save() } }
                         .buttonStyle(PillButtonStyle(primary: !saved, compact: true))
                         .disabled(saved)
-                    Button("复制") { copyToPasteboard(text) }
+                    Button("复制") { copyToPasteboard(sentence) }
                         .buttonStyle(PillButtonStyle(compact: true))
                     Spacer(minLength: 4)
-                    SpeakButton(text: text, id: speakID)
+                    SpeakButton(text: sentence, id: speakID)
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.hairline) }
@@ -619,7 +614,7 @@ private struct AnswerSentence: View {
 
     private func save() async {
         await learning.add(MemoryItem(
-            type: .sentence, text: text, origin: .manual, sourceRef: source.ref,
+            type: .sentence, text: sentence, origin: .manual, sourceRef: source.ref,
             sourceTitle: source.title ?? "AI 的回答", note: mine.map { "我原来写的：\($0)" }, createdAt: Date()))
     }
 }

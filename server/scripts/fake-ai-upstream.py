@@ -10,6 +10,7 @@ testReviseMyAnswerAndAddToNotebook）。兼容 OpenAI 的 /chat/completions，�
 - 最后一问里有 SLOW：一秒吐一小段，用来测「停止」。
 - 翻译请求：把要翻的内容原样带回来，前面加「【译】」。
 - 「改我的回答」（消息里有「我用英文写了下面这段话」）：回一行以「> 」开头的改写和几条说明。
+  用户写的话里有 PARAGRAPHS 时回两段改写，只有第一段带「> 」（真的模型常这样），用来测第二段也认得出来。
 - 其余：第一问回一段讲 which 的话，追问回一句带 That is why 的话。
 """
 import json, sys, time
@@ -21,6 +22,10 @@ REVISE = ("> We can generate keys from a counter and encode them in base 62, so 
           "- `make keys` → **generate keys**：技术语境里说「生成」更常用 generate。\n"
           "- `encode it by base 62` → **encode them in base 62**：keys 是复数；encode in 是固定搭配。\n"
           "- `will not have collision` → **collisions never happen**：collision 可数，这里用复数。")
+REVISE_TWO = ("> We can generate keys from a counter.\n\n"
+              "Storms can be terrifying, and I remember a news story. A man held his car down.\n\n"
+              "- The stone is very crazy → Storms can be terrifying：stone 是「石头」，你想说的是 storm。\n"
+              "- I remember a news → I remember a news story：news 不可数，不能加 a。")
 
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -42,7 +47,7 @@ class H(BaseHTTPRequestHandler):
         if "翻译" in system and "要翻译的内容" in last:
             answer = "【译】" + last.split("要翻译的内容：\n<<<\n", 1)[1].rsplit("\n>>>", 1)[0]
         elif "我用英文写了下面这段话" in last:
-            answer = REVISE
+            answer = REVISE_TWO if "PARAGRAPHS" in last else REVISE
         elif len(users) > 1:
             answer = FOLLOW
         else:

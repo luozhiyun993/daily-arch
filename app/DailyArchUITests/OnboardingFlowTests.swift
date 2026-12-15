@@ -722,6 +722,7 @@ final class OnboardingFlowTests: XCTestCase {
 
         // 回答到一半点停止：已经到的留下，标明没说完
         let more = input("接着问…")
+        reveal(more) // 键盘收起之后它在底部按钮栏的后面
         more.tap()
         more.typeText("SLOW please")
         app.buttons["ask-send"].firstMatch.tap()
@@ -930,6 +931,110 @@ final class OnboardingFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["用更简单的词"].exists)
         XCTAssertTrue(element(containing: "要求：更地道、讲讲为什么").exists)
         shot("rev-12-new-chips")
+    }
+
+    /// 改写有好几段时，每一段都是能收进记忆本的句子；问和答里的英文和正文一样可以点词、选句，浮窗里有释义和译文。
+    /// 和 testAskAboutSelection 一样要对着假的上游跑：用户写的话里有 PARAGRAPHS 时，它回两段改写，只有第一段带「> 」。
+    func testSelectInsideAnAnswer() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let code = env["DA_REG_CODE"], !code.isEmpty, env["DA_ASK_TEST"] == "1" else {
+            throw XCTSkip("DA_ASK_TEST is not set")
+        }
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchEnvironment["DA_RESET"] = "1"
+        app.launchEnvironment["DA_MUTE"] = "1"
+        passSilentClock()
+        app.launchEnvironment["DA_AUTOSETUP_URL"] = env["DA_URL"] ?? "http://127.0.0.1:8080"
+        app.launchEnvironment["DA_AUTOSETUP_CODE"] = code
+        app.launch()
+
+        func labelled(beginning text: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
+        }
+        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "URL shortener")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 20))
+        card.tap()
+        let paragraph = element(containing: "A URL shortener maps a long address")
+        XCTAssertTrue(paragraph.waitForExistence(timeout: 10))
+        paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.08)).tap()
+        XCTAssertTrue(app.buttons["提问"].waitForExistence(timeout: 10))
+        app.buttons["提问"].tap()
+        XCTAssertTrue(app.buttons["改我的回答"].waitForExistence(timeout: 5))
+        app.buttons["改我的回答"].tap()
+        let input = app.descendants(matching: .any)["ask-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        input.typeText("The stone is very crazy, and sometimes I remember a news. PARAGRAPHS")
+        app.buttons["ask-send"].firstMatch.tap()
+
+        // 两段改写各成一块，各有一个「加入复盘」
+        let second = labelled(beginning: "Storms can be terrifying, and I remember a news story.")
+        XCTAssertTrue(second.waitForExistence(timeout: 20), "the paragraph without a quote mark is still a sentence card")
+        let saves = app.buttons.matching(NSPredicate(format: "label == %@", "加入复盘"))
+        let both = expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: saves)
+        wait(for: [both], timeout: 20)
+        if app.keyboards.firstMatch.exists {
+            paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        }
+        let translation = app.descendants(matching: .any)["popover-translation"]
+        let mine = labelled(beginning: "我写的：The stone is very crazy")
+        XCTAssertTrue(mine.exists)
+        /// 点卡片里的空白处，收起浮窗。
+        func dismiss() {
+            mine.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+            XCTAssertFalse(app.buttons["整句"].waitForExistence(timeout: 1), "a tap on the card's blank space closes the popover")
+            XCTAssertFalse(translation.exists)
+        }
+
+        // 我自己写的那一条：点一个词出释义，「整句」只到句号为止，有译文；不能再就它提问
+        scroll(to: mine)
+        shot("inside-1-answer")
+        mine.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        XCTAssertTrue(app.buttons["整句"].waitForExistence(timeout: 10), "a word in my own text opens the word popover")
+        XCTAssertFalse(app.buttons["提问"].exists, "no asking about text inside an ask card")
+        shot("inside-2-word-in-mine")
+        app.buttons["整句"].tap()
+        XCTAssertTrue(translation.waitForExistence(timeout: 20))
+        XCTAssertEqual(translation.label, "【译】The stone is very crazy, and sometimes I remember a news.")
+        shot("inside-3-sentence-in-mine")
+        dismiss()
+
+        // 回答里的第二段：点词、整句、译文，加入复盘
+        reveal(second)
+        second.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.15)).tap()
+        XCTAssertTrue(app.buttons["整句"].waitForExistence(timeout: 10), "a word in the answer opens the word popover")
+        XCTAssertFalse(app.buttons["提问"].exists)
+        shot("inside-4-word-in-answer")
+        app.buttons["整句"].tap()
+        XCTAssertTrue(translation.waitForExistence(timeout: 20))
+        XCTAssertEqual(translation.label, "【译】Storms can be terrifying, and I remember a news story.")
+        shot("inside-5-sentence-in-answer")
+        dismiss()
+
+        // 说明那几行：长按「原来的片段 → 改后的片段：中文」里的英文，只选中箭头前的那一段
+        let note = labelled(beginning: "The stone is very crazy →")
+        reveal(note)
+        // 横向 0.15 落在 stone 上（0.1 正好是 The 和 stone 之间的空隙，点在空隙上不算点到词）
+        note.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.15)).press(forDuration: 0.8)
+        XCTAssertTrue(translation.waitForExistence(timeout: 20), "long press selects the English fragment")
+        XCTAssertEqual(translation.label, "【译】The stone is very crazy")
+        shot("inside-6-fragment-in-note")
+        dismiss()
+
+        // 第二段照样能收进记忆本
+        reveal(saves.element(boundBy: 1))
+        saves.element(boundBy: 1).tap()
+        XCTAssertTrue(app.buttons["已加入"].waitForExistence(timeout: 5))
+        shot("inside-7-saved")
+
+        // 浮窗开着的时候把卡片收起：里面的文字没了，浮窗跟着收起
+        note.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.15)).tap()
+        XCTAssertTrue(app.buttons["整句"].waitForExistence(timeout: 10))
+        app.buttons["收起"].firstMatch.tap()
+        XCTAssertFalse(app.buttons["整句"].waitForExistence(timeout: 2), "collapsing the card closes a popover that points into it")
+        XCTAssertFalse(note.exists)
+        shot("inside-8-collapsed")
     }
 
     /// 选中一句话：内容里没有现成的中文，浮窗里出现 AI 给的译文；再选一次是直接显示，不再问。
@@ -1166,6 +1271,17 @@ final class OnboardingFlowTests: XCTestCase {
         if env["DA_SILENT_CLOCK"] == "1" { app.launchEnvironment["DA_SILENT_CLOCK"] = "1" }
         // 排查用：不提前合成朗读的声音（它在后台占着处理器）
         if env["DA_NO_PREPARE"] == "1" { app.launchEnvironment["DA_NO_PREPARE"] = "1" }
+    }
+
+    /// 往上滑到这个元素整个在底部按钮栏的上面。阅读页底部的按钮栏盖在内容上：
+    /// 被它挡着的元素 `isHittable` 也是真的，点下去却落在按钮上，所以 `scroll(to:)` 不够用。
+    private func reveal(_ element: XCUIElement) {
+        var tries = 0
+        while !(element.exists && element.frame.minY > 120 && element.frame.maxY < app.frame.height * 0.7) && tries < 12 {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.6))
+            from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.4)))
+            tries += 1
+        }
     }
 
     private func scroll(to element: XCUIElement) {

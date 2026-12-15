@@ -145,6 +145,123 @@ final class AskPresetTests: XCTestCase {
         XCTAssertEqual(AskAnswerLine.parse("> We *can* do **this**."), [.english("We *can* do **this**.")])
         XCTAssertEqual(AskAnswerLine.parse(""), [])
     }
+
+    /// 改写有好几段时，模型常常只在第一段前面写「> 」（线上实际出现过的样子）。后面几段也要认成英文句子。
+    func testAnswerLinesKeepTheParagraphsThatFollowTheFirst() {
+        let answer = """
+        > In my area, I don't think there are any floods, but there is another problem.
+
+        Storms can be terrifying, and I remember a news story. A man didn't want his car to be blown over.
+
+        So on a stormy day, we shouldn't go outside — we should stay at home.
+
+        - In my area, I think there is no flood → In my area, I don't think there are any floods：否定词放在 think 前面更自然。
+        - So in the storm day → So on a stormy day：day 前用 on。
+        """
+        XCTAssertEqual(AskAnswerLine.parse(answer), [
+            .english("In my area, I don't think there are any floods, but there is another problem."),
+            .english("Storms can be terrifying, and I remember a news story. A man didn't want his car to be blown over."),
+            .english("So on a stormy day, we shouldn't go outside — we should stay at home."),
+            .text(marker: "•", content: "In my area, I think there is no flood → In my area, I don't think there are any floods：否定词放在 think 前面更自然。", heading: false),
+            .text(marker: "•", content: "So in the storm day → So on a stormy day：day 前用 on。", heading: false),
+        ])
+        // 前面没有英文句子时，一行英文还是普通的一行；夹着中文的、带箭头的、小标题都不算
+        XCTAssertEqual(AskAnswerLine.parse("It means to stop trying."), [.text(marker: nil, content: "It means to stop trying.", heading: false)])
+        let mixed = """
+        > She gave up smoking.
+        give up 在这里是「戒掉」。
+        gave up → quit
+        Another version:
+        > She quit smoking.
+        **She stopped smoking.**
+        """
+        XCTAssertEqual(AskAnswerLine.parse(mixed), [
+            .english("She gave up smoking."),
+            .text(marker: nil, content: "give up 在这里是「戒掉」。", heading: false),
+            .text(marker: nil, content: "gave up → quit", heading: false),
+            .text(marker: nil, content: "Another version:", heading: false),
+            .english("She quit smoking."),
+            .english("She stopped smoking."),
+        ])
+        // 加粗的小标题不算；短的一段（邮件里的 Thanks! / Best,）和带表情的算；小数开头的不当成编号
+        let more = """
+        > Hi Tom, thanks for the update.
+        Thanks!
+        I love ❤️ this plan so much.
+        3.5 million people live here.
+        Best,
+        **A simpler version:**
+        > Thanks for the update, Tom.
+        Notes
+        Really good.
+        """
+        XCTAssertEqual(AskAnswerLine.parse(more), [
+            .english("Hi Tom, thanks for the update."),
+            .english("Thanks!"),
+            .english("I love ❤️ this plan so much."),
+            .english("3.5 million people live here."),
+            .english("Best,"),
+            .text(marker: nil, content: "**A simpler version:**", heading: false),
+            .english("Thanks for the update, Tom."),
+            .text(marker: nil, content: "Notes", heading: false),
+            .text(marker: nil, content: "Really good.", heading: false),
+        ])
+        XCTAssertEqual(AskAnswerLine.parse("3.5 million people"), [.text(marker: nil, content: "3.5 million people", heading: false)])
+        XCTAssertEqual(AskAnswerLine.parse("3. Five million"), [.text(marker: "3.", content: "Five million", heading: false)])
+        // 还在往外蹦字：没写完的最后一行先不算（它后面可能才是中文），写完了再算
+        XCTAssertEqual(AskAnswerLine.parse("> She gave up smoking.\ngive up ", unfinished: true), [
+            .english("She gave up smoking."), .text(marker: nil, content: "give up", heading: false),
+        ])
+        XCTAssertEqual(AskAnswerLine.parse("> She gave up smoking.\nShe quit for good.\n", unfinished: true), [
+            .english("She gave up smoking."), .english("She quit for good."),
+        ])
+        XCTAssertEqual(AskAnswerLine.parse("> She gave up smoking.\nShe quit for good."), [
+            .english("She gave up smoking."), .english("She quit for good."),
+        ])
+    }
+
+    /// 提问卡片里的文字没有分好的句子：长按时自己估一句。
+    func testLooseSentencesStopAtChineseAndArrows() {
+        func sentence(_ word: String, in text: String) -> String {
+            let at = (text as NSString).range(of: word).location
+            return Tokenizer.substring(text, Tokenizer.looseSentenceRange(at: at, in: text))
+        }
+        // 表情不把一句话截断
+        XCTAssertEqual(sentence("love", in: "I love ❤️ you so much. Really."), "I love ❤️ you so much.")
+        XCTAssertEqual(sentence("you", in: "I love ❤️ you so much. Really."), "I love ❤️ you so much.")
+        let line = "In my area, I think there is no flood → In my area, I don't think there are any floods：否定词放在 think 前面更自然；flood 是可数名词。"
+        XCTAssertEqual(sentence("flood", in: line), "In my area, I think there is no flood")
+        XCTAssertEqual(sentence("floods", in: line), "In my area, I don't think there are any floods")
+        XCTAssertEqual(sentence("think 前面", in: line), "think")
+        // 一段里好几句
+        let paragraph = "Storms can be terrifying, and I remember a news story. A man didn't want his car to be blown over because the wind was too strong. So he held it down."
+        XCTAssertEqual(sentence("Storms", in: paragraph), "Storms can be terrifying, and I remember a news story.")
+        XCTAssertEqual(sentence("wind", in: paragraph), "A man didn't want his car to be blown over because the wind was too strong.")
+        XCTAssertEqual(sentence("held", in: paragraph), "So he held it down.")
+        // 缩写、小数、句点后面接小写的不断
+        let tricky = "Dr. Smith paid 3.5 dollars, e.g. for tea. He left! \"Why?\" she asked."
+        XCTAssertEqual(sentence("Smith", in: tricky), "Dr. Smith paid 3.5 dollars, e.g. for tea.")
+        XCTAssertEqual(sentence("left", in: tricky), "He left!")
+        XCTAssertEqual(sentence("asked", in: tricky), "\"Why?\" she asked.")
+        // 用户写的好几段：换行就是边界
+        let mine = "The rainy season is too long\n\nSo in the storm day, we should stay at home"
+        XCTAssertEqual(sentence("rainy", in: mine), "The rainy season is too long")
+        XCTAssertEqual(sentence("storm", in: mine), "So in the storm day, we should stay at home")
+        // 中文里用引号括着的英文：引号不算进去
+        XCTAssertEqual(sentence("news", in: "「一则新闻」说 “a news story” 或 a piece of news。"), "a news story")
+        XCTAssertEqual(sentence("piece", in: "「一则新闻」说 “a news story” 或 a piece of news。"), "a piece of news")
+        XCTAssertEqual(sentence("go", in: "(we should not go outside"), "we should not go outside")
+        XCTAssertEqual(Tokenizer.looseSentenceRange(at: 0, in: ""), 0..<0)
+        XCTAssertEqual(Tokenizer.looseSentenceRange(at: 99, in: "好"), 0..<1)
+    }
+
+    func testTokensCanLeaveMarkupAlone() {
+        XCTAssertEqual(Tokenizer.tokens("a **b** `c`").map(\.text).joined(), "a b c")
+        let verbatim = Tokenizer.tokens("a **b** `c`", markup: false)
+        XCTAssertEqual(verbatim.map(\.text).joined(), "a **b** `c`")
+        XCTAssertEqual(verbatim.filter(\.isWord).map(\.text), ["a", "b", "c"])
+        XCTAssertFalse(verbatim.contains { $0.bold || $0.code })
+    }
 }
 
 final class AskStoreTests: XCTestCase {
