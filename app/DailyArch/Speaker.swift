@@ -3,6 +3,9 @@ import DailyArchKit
 import KokoroKit
 import os
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// 朗读。一次可以排多段，界面能知道读到了哪一段的哪个词。
 ///
@@ -137,6 +140,10 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     @ObservationIgnored private var watched: (name: String, texts: [String])?
     /// 每查一次「合成到哪了」加一：查是异步的，只认最后一次的结果。
     @ObservationIgnored private var watchRun = 0
+    /// 正在跑命令行自检（见 `selfTestIfRequested`）。
+    @ObservationIgnored private var selfTesting = false
+    /// App 在后台（`releaseMemory` 到下一次 `warmUp` 之间）：这期间不自己重新开始合成。
+    @ObservationIgnored private var backgrounded = false
     /// 合成不出声音的段落（只有符号、没有能念的词）。这种段落不会进缓存，算进度时当作已经好了，不然永远到不了头。
     @ObservationIgnored private var silent: Set<String> = []
     /// 每开始或停止一次朗读加一。合成和播放的回调靠它判断自己是不是已经过期。
@@ -251,6 +258,16 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
             }
         }
         #endif
+        // 省电模式关了、机器凉下来了：没合成完的接着做。反过来（打开省电模式、变烫）不用在这里管，
+        // 合成的循环每做一段之前自己会看（见 `resumePreparing`）。这两个通知不一定在主线程上发
+        for name in [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, !self.backgrounded else { return }
+                    self.resumePreparing()
+                }
+            }
+        }
     }
 
     // MARK: 朗读
@@ -560,6 +577,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
 
     /// 提前把模型加载好，免得第一次点朗读时多等一两秒。
     func warmUp() {
+        backgrounded = false
         guard let kokoro else { return }
         let voice = Self.voice.id
         Task(priority: .utility) { try? await kokoro.warmUp(voice: voice) }
@@ -568,6 +586,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
 
     /// App 退到后台时调用：停止朗读，把模型占的三四百 MB 内存还给系统。
     func releaseMemory() {
+        backgrounded = true
         stopAll()
         preparing?.cancel()
         preparing = nil
@@ -601,7 +620,9 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         let usable = texts.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard kokoro != nil, cache != nil, !usable.isEmpty else {
             watched = nil
+            watchRun += 1
             preparation = nil
+            updateKeepAwake()
             return
         }
         // 文字变了（文章更新了）：旧的那几段不用再合成
@@ -615,7 +636,10 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     func close(name: String) {
         guard let watched, watched.name == name else { return }
         self.watched = nil
+        // 正查到一半的「合成到哪了」作废：不然它查完会把这一篇的进度又写回来，屏幕就一直亮着
+        watchRun += 1
         preparation = nil
+        updateKeepAwake()
         withdraw(watched.texts)
     }
 
@@ -625,10 +649,25 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         remembered.removeAll { gone.contains($0) }
     }
 
+    /// 正开着的那篇文章还在合成的时候不让屏幕自己熄：iPhone 一锁屏 App 就退到后台，合成跟着停，
+    /// 用户放下手机等它合成完，回来发现没动。合成完了、离开了这一篇、或者这会儿不在合成（省电模式、机器发烫），照常熄。
+    /// Mac 上屏幕熄了 App 照样跑，不用管。
+    private func updateKeepAwake() {
+        #if os(iOS)
+        let synthesising = preparation.map { $0.working && !$0.ready } ?? false
+        let wanted = synthesising || selfTesting
+        if UIApplication.shared.isIdleTimerDisabled != wanted {
+            UIApplication.shared.isIdleTimerDisabled = wanted
+            Log.speech.info("screen stays awake: \(wanted)")
+        }
+        #endif
+    }
+
     /// 重新数一遍：正开着的那篇文章有多少已经合成好了。每存下一段、开始或停止合成、换了设置之后都要调。
     private func refreshPreparation() {
         guard let watched, let cache else {
             if preparation != nil { preparation = nil }
+            updateKeepAwake()
             return
         }
         watchRun += 1
@@ -650,6 +689,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
                 name: watched.name, fraction: total > 0 ? Double(done) / Double(total) : 1,
                 working: self.preparing != nil)
             if self.preparation != now { self.preparation = now }
+            self.updateKeepAwake()
         }
     }
 
@@ -676,7 +716,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
             var made = 0
             var seconds = 0.0
             let began = Date()
-            while let self, !Task.isCancelled, !self.wanted.isEmpty {
+            // 每做一段之前都看一眼还该不该做：合成到一半用户打开了省电模式、或者机器烫起来了，做完手上这一段就停
+            while let self, !Task.isCancelled, !self.wanted.isEmpty, Self.mayPrepare {
                 let text = self.wanted.removeFirst()
                 let voice = Self.voice.id
                 let speed = Self.speed
@@ -689,7 +730,13 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
                         // 用户正在听的时候让路：模型一次只能算一段，不能让正在读的那一篇等。暂停着的时候不用让
                         while self.batch != nil, !self.isPaused { try await Task.sleep(for: .milliseconds(400)) }
                         try Task.checkCancellation()
-                        let chunk = try await kokoro.render(utterance, voice: voice, speed: speed)
+                        // 用户正开着这一篇、看着它合成：用和朗读时一样的优先级。在 iPhone 上量过，
+                        // 调用模型的这个线程在低优先级时，同一段话要多花六七成的时间（它会被排到小核上，别的线程都得等它）。
+                        // 没人等着的（提前合成的一卒）还是慢慢来，不和界面抢
+                        let urgent = self.watched?.texts.contains(text) == true
+                        let chunk = try await Task(priority: urgent ? .userInitiated : .utility) {
+                            try await kokoro.render(utterance, voice: voice, speed: speed)
+                        }.value
                         speech.append(
                             samples: chunk.samples,
                             words: chunk.words.map { CachedSpeech.Word(range: $0.range, from: $0.start, to: $0.end) })
@@ -714,10 +761,14 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
             if made > 0 {
                 Log.speech.notice("prepared \(made) segments, \(Int(seconds))s of audio, in \(String(format: "%.1f", Date().timeIntervalSince(began)))s")
             }
-            if let self, self.prepareRun == run {
+            guard let self else { return }
+            if self.prepareRun == run {
                 self.preparing = nil
                 self.refreshPreparation()
             }
+            // 还有没做的：被打断时正做着的那一段是在上面才放回去的，要是 App 这时已经回到前台，
+            // `warmUp` 那一次看到的还是空的，没人会再来做它。在后台、省电模式、机器发烫时这里什么也不做
+            if !self.backgrounded { self.resumePreparing() }
         }
     }
 
@@ -726,6 +777,9 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     func selfTestIfRequested() async {
         guard let text = ProcessInfo.processInfo.environment["DA_SPEAK_TEST"], !text.isEmpty else { return }
         setvbuf(stdout, nil, _IOLBF, 0) // 输出被重定向到文件时也一行一行地写
+        // 自检是从电脑上一遍一遍启动 App 来跑的，手机一锁屏就启动不了：这次启动期间不让屏幕自己熄
+        selfTesting = true
+        updateKeepAwake()
         let wasMuted = muted
         muted = true
         defer { muted = wasMuted }
@@ -734,6 +788,21 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         print("SPEAK_TEST start voice=\(Self.voice.id) kokoro=\(kokoroProblem ?? "ok")")
         report = { print("SPEAK_TEST \($0) after \(elapsed())s") }
         defer { report = nil }
+        // DA_SPEAK_TEST_PREPARE=1：不朗读，走「打开文章时合成」那条路，量合成这段话用了多久。
+        // 已经在缓存里的不会重新合成，所以每次要换一段没合成过的文字
+        if ProcessInfo.processInfo.environment["DA_SPEAK_TEST_PREPARE"] == "1" {
+            open([text], name: "self-test")
+            while preparation?.ready != true, Date().timeIntervalSince(started) < 300 {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            let took = Date().timeIntervalSince(started)
+            let key = SpeechCache.key(text: text, voice: Self.voice.id, speed: Self.speed, engine: Self.engine)
+            let seconds = await cache?.load(key)?.duration ?? 0
+            print("SPEAK_TEST prepared \(String(format: "%.1f", seconds))s of audio in \(String(format: "%.2f", took))s ready=\(preparation?.ready == true)")
+            close(name: "self-test")
+            print("SPEAK_TEST done after \(elapsed())s problem=\(kokoroProblem ?? "none")")
+            return
+        }
         // DA_SPEAK_TEST_ASIDE=一个词：读到第三个词时插进来读它（和上面的暂停一起用，就是先暂停再读它）。
         // 看的是原来那一批还在、停在原地，这个词读完之后能从停下的地方接着读
         var aside = ProcessInfo.processInfo.environment["DA_SPEAK_TEST_ASIDE"].flatMap { $0.isEmpty ? nil : $0 }
