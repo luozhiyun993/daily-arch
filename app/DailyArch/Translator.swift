@@ -26,12 +26,13 @@ final class Translator {
     /// 确认过这台服务器不支持之后，这次运行期间不再问。
     private var unavailable = false
     private static let capacity = 1500
+    /// 这个用户的翻译存在哪：相对 `LocalCaches.root` 的路径。「清除缓存」时要绕开它。
+    static func path(userID: String) -> String { "\(userID)/translations.json" }
 
     init(client: APIClient, userID: String, onSignedOut: @escaping () -> Void) {
         self.client = client
         self.onSignedOut = onSignedOut
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        file = base.appendingPathComponent("DailyArch/\(userID)/translations.json")
+        file = LocalCaches.root.appendingPathComponent(Self.path(userID: userID))
         if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode([Entry].self, from: data) {
             entries = saved
             index = Dictionary(saved.map { ($0.key, $0.zh) }, uniquingKeysWith: { _, last in last })

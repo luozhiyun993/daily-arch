@@ -466,6 +466,68 @@ final class OnboardingFlowTests: XCTestCase {
         XCTAssertLessThanOrEqual(signOut.frame.maxY, nav.frame.minY, "the sign-out button rests above the bottom nav")
     }
 
+    /// 设置里的「清除缓存」：看过内容之后缓存不是空的，点一下就清掉，内容照样能重新加载出来，登录和设置不受影响。
+    func testClearCache() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let code = env["DA_REG_CODE"], !code.isEmpty else { throw XCTSkip("DA_REG_CODE is not set") }
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchEnvironment["DA_RESET"] = "1"
+        app.launchEnvironment["DA_MUTE"] = "1" // 朗读照常跑，只是不出声
+        passSilentClock()
+        app.launchEnvironment["DA_AUTOSETUP_URL"] = env["DA_URL"] ?? "http://127.0.0.1:8080"
+        app.launchEnvironment["DA_AUTOSETUP_CODE"] = code
+        app.launch()
+        // 每日加载出来：内容进了缓存，一卒的朗读也在后台合成
+        XCTAssertTrue(element(containing: "A pawn moves one square").waitForExistence(timeout: 20))
+        sleep(8)
+
+        /// 「12.3 MB」「640 KB」这样的字换算成 KB
+        func kilobytes(_ label: String) -> Double? {
+            let parts = label.replacingOccurrences(of: "已清除 · ", with: "").split(separator: " ")
+            guard parts.count == 2, let value = Double(parts[0].replacingOccurrences(of: ",", with: "")) else { return nil }
+            switch parts[1] {
+            case "KB": return value
+            case "MB": return value * 1000
+            case "GB": return value * 1_000_000
+            default: return nil
+            }
+        }
+
+        app.buttons["我的"].tap()
+        let clear = app.buttons["清除缓存"]
+        scroll(to: clear)
+        let size = app.staticTexts["缓存大小"]
+        XCTAssertTrue(size.waitForExistence(timeout: 5))
+        let ready = NSPredicate(format: "label CONTAINS %@", "B")
+        expectation(for: ready, evaluatedWith: size)
+        waitForExpectations(timeout: 10)
+        let before = try XCTUnwrap(kilobytes(size.label), size.label)
+        XCTAssertGreaterThan(before, 0, "content has been downloaded, so the cache is not empty")
+        shot("cache-1-before")
+
+        clear.tap()
+        let done = NSPredicate(format: "label BEGINSWITH %@", "已清除")
+        expectation(for: done, evaluatedWith: size)
+        waitForExpectations(timeout: 10)
+        let after = try XCTUnwrap(kilobytes(size.label), size.label)
+        XCTAssertLessThan(after, before, "\(size.label), was \(before) KB")
+        XCTAssertLessThan(after, 200, "what is left is next to nothing: \(size.label)")
+        shot("cache-2-cleared")
+
+        // 没有退出登录，内容重新下载得回来
+        app.swipeDown()
+        app.buttons["每日"].tap()
+        XCTAssertTrue(element(containing: "A pawn moves one square").waitForExistence(timeout: 20))
+        shot("cache-3-daily-again")
+        // 再回到「我的」：重新数过，不再写着「已清除」
+        app.buttons["我的"].tap()
+        scroll(to: clear)
+        let fresh = NSPredicate(format: "NOT (label BEGINSWITH %@) AND label CONTAINS %@", "已清除", "B")
+        expectation(for: fresh, evaluatedWith: size)
+        waitForExpectations(timeout: 10)
+    }
+
     /// 在设置里换朗读音色：先试听（等它自己读完），再选一个英音的，设置页上要跟着变。
     func testChooseVoice() throws {
         let env = ProcessInfo.processInfo.environment

@@ -32,6 +32,10 @@ struct MeView: View {
     @State private var choosingVoice = false
     @State private var notificationsDenied = false
     @State private var syncing = false
+    /// 本机缓存占的字节数；还没数出来时是 nil。
+    @State private var cacheBytes: Int?
+    @State private var clearingCache = false
+    @State private var cacheCleared = false
 
     var body: some View {
         ScrollView {
@@ -128,6 +132,18 @@ struct MeView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("服务器，\(app.credentials?.serverURL.absoluteString ?? "")")
                     .accessibilityIdentifier("服务器")
+                    line
+                    row("缓存") {
+                        Text(cacheStatus)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.secondary)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("缓存大小")
+                        Button(clearingCache ? "清除中…" : "清除") { clearCache() }
+                            .buttonStyle(PillButtonStyle(compact: true))
+                            .disabled(clearingCache || cacheBytes == nil)
+                            .accessibilityIdentifier("清除缓存")
+                    }
                 }
                 .card()
 
@@ -163,6 +179,31 @@ struct MeView: View {
         }
         .onChange(of: reviewMinutes) { reschedule() }
         .task { notificationsDenied = await !Notifier.ensureAuthorized() }
+        // 每次回到这一页都重新数一遍：在别的页面看了内容、听了朗读，缓存就变了
+        .task {
+            cacheCleared = false
+            cacheBytes = await app.cacheSize()
+        }
+    }
+
+    private var cacheStatus: String {
+        guard let cacheBytes else { return "" }
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        formatter.allowsNonnumericFormatting = false
+        let size = formatter.string(fromByteCount: Int64(cacheBytes))
+        return cacheCleared ? "已清除 · \(size)" : size
+    }
+
+    private func clearCache() {
+        clearingCache = true
+        Task {
+            await app.clearCaches()
+            cacheBytes = await app.cacheSize()
+            cacheCleared = true
+            clearingCache = false
+        }
     }
 
     private var line: some View { Rectangle().fill(Palette.hairline).frame(height: 1) }
@@ -177,6 +218,7 @@ struct MeView: View {
     private var settingsHint: String {
         if notificationsDenied { return "系统设置里关掉了日拱的通知，要先在那里打开。" }
         var hint = "与你的等级相同或高一级的日读，会标上「适合你」。"
+        hint += "缓存是下载过的内容和合成好的朗读，清除后再用到时会重新下载、重新合成；记忆本和学习记录不受影响。"
         if let problem = speaker.kokoroProblem {
             hint += "本机的语音模型用不了（\(problem)），朗读暂时用的是系统语音。"
         }

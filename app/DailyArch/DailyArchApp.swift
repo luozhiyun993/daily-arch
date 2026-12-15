@@ -231,6 +231,30 @@ final class AppModel {
         self.recoveryCodeToShow = nil
     }
 
+    /// 「清除缓存」不动的文件：这个用户的翻译。它最多一千五百条、不占地方，而重新翻译一遍要占当天的 AI 次数。
+    private var keptInCaches: Set<String> {
+        credentials.map { [Translator.path(userID: $0.userID)] } ?? []
+    }
+
+    /// 本机缓存一共占了多少字节：下载过的内容（每日、文章、实战、查过的词）和合成好的朗读。翻译不算在内。
+    func cacheSize() async -> Int {
+        let kept = keptInCaches
+        return await Task.detached(priority: .utility) { LocalCaches.size(keeping: kept) }.value
+    }
+
+    /// 设置里的「清除缓存」。只删能重新得到的东西：内容再打开时重新下载，朗读再用到时重新合成。
+    /// 记忆本、学习记录、设置、登录都不在缓存里，不受影响。
+    func clearCaches() async {
+        let kept = keptInCaches
+        let before = await cacheSize()
+        // 朗读的先清：正合成着的要先停下来，不然清完它又存进来一段
+        await speaker.clearCache()
+        await Task.detached(priority: .userInitiated) { LocalCaches.clear(keeping: kept) }.value
+        // 系统替 App 存的网络响应也一起清；它的大小系统自己管着，不算在上面的数里
+        URLCache.shared.removeAllCachedResponses()
+        Log.app.notice("caches cleared, \(before) bytes before")
+    }
+
     /// 把今天的一卒提前合成成声音，之后点朗读不用等。打开 App、回到前台、发现新内容之后都会走到这里；
     /// 已经合成过的会跳过，所以多调几次没有代价。
     /// 日读的文章不在这里合成：一篇几分钟的文章要占十几 MB，用户不一定每篇都听，打开哪篇才合成哪篇（`Speaker.open`）。

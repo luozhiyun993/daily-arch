@@ -37,6 +37,45 @@ public struct DiskCache: Sendable {
     }
 }
 
+/// App 放在系统缓存目录里的全部东西：各个用户下载过的内容、合成好的朗读、翻译。设置里的「清除缓存」用它。
+public enum LocalCaches {
+    /// 系统缓存目录下 App 自己的那个文件夹。`DiskCache.standard`、`SpeechCache.standard` 都在它里面。
+    public static var root: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("DailyArch", isDirectory: true)
+    }
+
+    /// root 里的每个文件：相对 root 的路径和大小。keeping 里的（相对路径）不在内。
+    private static func files(in root: URL, keeping: Set<String>) -> [(path: String, size: Int)] {
+        let fm = FileManager.default
+        return ((try? fm.subpathsOfDirectory(atPath: root.path)) ?? []).compactMap { path in
+            guard !keeping.contains(path),
+                  let attributes = try? fm.attributesOfItem(atPath: root.appendingPathComponent(path).path),
+                  attributes[.type] as? FileAttributeType == .typeRegular else { return nil }
+            return (path, (attributes[.size] as? NSNumber)?.intValue ?? 0)
+        }
+    }
+
+    /// 一共占了多少字节。keeping 是相对 root 的路径，这些文件不算（清除时也不删的那些）。
+    public static func size(in root: URL = root, keeping: Set<String> = []) -> Int {
+        files(in: root, keeping: keeping).reduce(0) { $0 + $1.size }
+    }
+
+    /// 把 root 里的文件全删掉，keeping 里的留着；删空了的文件夹也一起删。
+    public static func clear(in root: URL = root, keeping: Set<String> = []) {
+        let fm = FileManager.default
+        for file in files(in: root, keeping: keeping) {
+            try? fm.removeItem(at: root.appendingPathComponent(file.path))
+        }
+        // 从最深的往上：里面什么都不剩的文件夹删掉
+        let folders = ((try? fm.subpathsOfDirectory(atPath: root.path)) ?? []).sorted { $0.count > $1.count }
+        for path in folders {
+            let url = root.appendingPathComponent(path)
+            if (try? fm.contentsOfDirectory(atPath: url.path))?.isEmpty == true { try? fm.removeItem(at: url) }
+        }
+    }
+}
+
 /// 内容的读取入口：先给缓存，再拿最新的。
 public actor ContentStore {
     private let client: APIClient

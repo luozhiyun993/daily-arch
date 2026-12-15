@@ -142,6 +142,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     @ObservationIgnored private var watchRun = 0
     /// 正在跑命令行自检（见 `selfTestIfRequested`）。
     @ObservationIgnored private var selfTesting = false
+    /// 每清一次缓存加一（见 `clearCache`）。清之前就在跑的合成任务靠它知道自己手上那一段不用再放回去重做。
+    @ObservationIgnored private var cacheEpoch = 0
     /// App 在后台（`releaseMemory` 到下一次 `warmUp` 之间）：这期间不自己重新开始合成。
     @ObservationIgnored private var backgrounded = false
     /// 合成不出声音的段落（只有符号、没有能念的词）。这种段落不会进缓存，算进度时当作已经好了，不然永远到不了头。
@@ -693,6 +695,26 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
+    /// 设置里的「清除缓存」：合成好的声音全部删掉，之后用到哪段再合成哪段。
+    func clearCache() async {
+        guard let cache else { return }
+        // 正合成着的那一段做完会存进来，先停掉
+        cacheEpoch += 1
+        preparing?.cancel()
+        preparing = nil
+        await cache.clear()
+        // 清的这一会儿里可能又起了一个（上一个收尾时、省电模式的通知）：一样停掉，它手上那一段也不放回去
+        cacheEpoch += 1
+        preparing?.cancel()
+        preparing = nil
+        // 还开着的那篇文章接着要用，重新排上；别的（一卒）等下次检查新内容时再合成，不在这里立刻又把缓存填上
+        wanted = watched?.texts ?? []
+        remembered = wanted
+        Log.speech.notice("speech cache cleared")
+        refreshPreparation()
+        resumePreparing()
+    }
+
     /// 用户换了音色或语速：最近准备过的内容按新的设置再合成一遍。旧设置的声音留在缓存里，放久了会被清掉。
     func settingsChanged() {
         wanted = remembered
@@ -711,6 +733,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         guard preparing == nil, !wanted.isEmpty, let kokoro, let cache, Self.mayPrepare else { return }
         prepareRun += 1
         let run = prepareRun
+        let epoch = cacheEpoch
         defer { refreshPreparation() }
         preparing = Task(priority: .utility) { [weak self] in
             var made = 0
@@ -751,8 +774,9 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
                     }
                     self.refreshPreparation()
                 } catch is CancellationError {
-                    // 做到一半被打断（App 退到后台）：放回去，回来再做
-                    self.wanted.insert(text, at: 0)
+                    // 做到一半被打断（App 退到后台）：放回去，回来再做。
+                    // 是被「清除缓存」打断的就不放了：还要的那些它已经重新排过，放回去等于刚清完又合成一段
+                    if self.cacheEpoch == epoch { self.wanted.insert(text, at: 0) }
                     break
                 } catch {
                     Log.speech.error("could not prepare speech: \(String(describing: error), privacy: .public)")

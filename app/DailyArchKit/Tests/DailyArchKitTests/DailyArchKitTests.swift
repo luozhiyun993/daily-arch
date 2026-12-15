@@ -230,6 +230,43 @@ final class StoreTests: XCTestCase {
         XCTAssertNotNil(cache.read("escape"))
     }
 
+    /// 设置里的「清除缓存」：缓存目录里各个用户的内容、合成好的朗读都清掉，指定留下的文件（翻译）留着，大小也不把它算进去。
+    func testClearingTheCachesKeepsWhatIsAskedFor() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("da-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        XCTAssertEqual(LocalCaches.size(in: root), 0, "the folder does not exist yet")
+        LocalCaches.clear(in: root) // 还没有这个文件夹时不出错
+
+        let mine = DiskCache(directory: root.appendingPathComponent("me"))
+        mine.write("daily-2026-12-06", Data(count: 300))
+        mine.write("content-abc", Data(count: 500))
+        try Data(count: 70).write(to: root.appendingPathComponent("me/translations.json"))
+        // 以前登录过的另一个用户留下的
+        DiskCache(directory: root.appendingPathComponent("someone-else")).write("tracks", Data(count: 40))
+        let speech = SpeechCache(directory: root.appendingPathComponent("speech"))
+        await speech.store(CachedSpeech(sampleRate: 24000, samples: [0.1, 0.2, 0.3], words: []), key: "ab12")
+        let spoken = await speech.size()
+        XCTAssertGreaterThan(spoken, 0)
+
+        XCTAssertEqual(LocalCaches.size(in: root), 910 + spoken)
+        XCTAssertEqual(LocalCaches.size(in: root, keeping: ["me/translations.json"]), 840 + spoken)
+
+        LocalCaches.clear(in: root, keeping: ["me/translations.json"])
+        XCTAssertEqual(LocalCaches.size(in: root, keeping: ["me/translations.json"]), 0)
+        XCTAssertNil(mine.read("daily-2026-12-06"))
+        XCTAssertNil(mine.read("content-abc"))
+        let left = await speech.load("ab12")
+        XCTAssertNil(left)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("me/translations.json")).count, 70)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["me"], "emptied folders are removed")
+
+        // 清完还能接着用
+        mine.write("content-abc", Data(count: 10))
+        await speech.store(CachedSpeech(sampleRate: 24000, samples: [0.1], words: []), key: "ab12")
+        let again = await speech.size()
+        XCTAssertEqual(LocalCaches.size(in: root, keeping: ["me/translations.json"]), 10 + again)
+    }
+
     func testFileCredentialStore() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("da-test-\(UUID().uuidString)/device.json")
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
