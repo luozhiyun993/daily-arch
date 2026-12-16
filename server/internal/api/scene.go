@@ -699,10 +699,15 @@ func (s *Server) pushScene(w http.ResponseWriter, r *http.Request, t store.APITo
 		TokenID: t.ID,
 	}
 	if t.Role != "admin" {
-		push.DailyQuota, push.DayStart = s.cfg.Limits.QuotaScene, dayStart
+		push.DailyQuota, push.DailyTotal = s.dailyQuota(t.Tier, "scene")
+		push.DayStart = dayStart
 	}
 	id, created, err := s.st.PushScene(r.Context(), push)
 	switch {
+	case errors.Is(err, store.ErrQuotaTotal):
+		reject(p.ExternalID, "daily quota for free accounts exceeded")
+		s.totalQuotaExceeded(w, dayStart)
+		return
 	case errors.Is(err, store.ErrQuota):
 		reject(p.ExternalID, "daily quota exceeded")
 		tooMany(w, dayStart.AddDate(0, 0, 1).Sub(s.now()), "quota_exceeded", "daily quota for scene is used up")

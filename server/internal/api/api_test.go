@@ -587,6 +587,7 @@ func TestValidation(t *testing.T) {
 
 func TestQuotaAndStorage(t *testing.T) {
 	e := newEnv(t, func(c *config.Config) {
+		c.DefaultTier = config.TierFree // 每类内容的每日配额只对免费用户生效
 		c.Limits.QuotaBrief = 2
 		c.Limits.MaxPersonalItems = 3
 	})

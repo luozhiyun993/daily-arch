@@ -32,8 +32,8 @@ func insertDevice(ctx context.Context, q querier, userID, name, platform string,
 		userID, name, platform, credHash))
 }
 
-// CreateUserWithDevice 新建用户和他的第一台设备。
-func (s *Store) CreateUserWithDevice(ctx context.Context, recoveryHash []byte, name, platform string, credHash []byte) (Device, error) {
+// CreateUserWithDevice 新建用户和他的第一台设备。tier 是 free 或 paid。
+func (s *Store) CreateUserWithDevice(ctx context.Context, recoveryHash []byte, tier, name, platform string, credHash []byte) (Device, error) {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return Device{}, err
@@ -42,8 +42,8 @@ func (s *Store) CreateUserWithDevice(ctx context.Context, recoveryHash []byte, n
 
 	var userID string
 	if err := tx.QueryRow(ctx,
-		`insert into users (recovery_hash, last_active_at) values ($1, now()) returning id::text`,
-		recoveryHash).Scan(&userID); err != nil {
+		`insert into users (recovery_hash, tier, last_active_at) values ($1, $2, now()) returning id::text`,
+		recoveryHash, tier).Scan(&userID); err != nil {
 		return Device{}, err
 	}
 	dev, err := insertDevice(ctx, tx, userID, name, platform, credHash)
@@ -118,14 +118,15 @@ func (s *Store) CreateSession(ctx context.Context, tokenHash []byte, deviceID st
 	return err
 }
 
-// SessionAuth 校验会话令牌，返回用户和设备。
-func (s *Store) SessionAuth(ctx context.Context, tokenHash []byte) (userID, deviceID string, err error) {
+// SessionAuth 校验会话令牌，返回用户、设备和用户的等级。
+// 等级每次请求都现查，管理员改了之后马上生效。
+func (s *Store) SessionAuth(ctx context.Context, tokenHash []byte) (userID, deviceID, tier string, err error) {
 	err = s.Pool.QueryRow(ctx,
-		`select d.user_id::text, d.id::text
+		`select d.user_id::text, d.id::text, u.tier
 		 from sessions s join devices d on d.id = s.device_id join users u on u.id = d.user_id
 		 where s.token_hash = $1 and s.expires_at > now() and d.revoked_at is null and u.disabled_at is null`,
-		tokenHash).Scan(&userID, &deviceID)
-	return userID, deviceID, notFound(err)
+		tokenHash).Scan(&userID, &deviceID, &tier)
+	return userID, deviceID, tier, notFound(err)
 }
 
 // TouchDevice 更新设备和用户的最后活跃时间，5 分钟内最多写一次。
@@ -186,6 +187,8 @@ type APIToken struct {
 	Role       string
 	CreatedAt  time.Time
 	LastUsedAt *time.Time
+	// 令牌主人的等级。只有 TokenAuth 会填。
+	Tier string
 }
 
 // HasScope 判断令牌能不能推这类内容。
@@ -272,13 +275,15 @@ func (s *Store) RevokeToken(ctx context.Context, userID, tokenID string) error {
 	return nil
 }
 
-// TokenAuth 校验访问令牌，并记下最后使用时间。
+// TokenAuth 校验访问令牌，并记下最后使用时间。返回的令牌带着主人的等级。
 func (s *Store) TokenAuth(ctx context.Context, tokenHash []byte) (APIToken, error) {
-	return scanToken(s.Pool.QueryRow(ctx,
+	var t APIToken
+	err := s.Pool.QueryRow(ctx,
 		`update api_tokens t set last_used_at = now() from users u
 		 where t.token_hash = $1 and t.revoked_at is null and u.id = t.user_id and u.disabled_at is null
-		 returning t.id::text, t.user_id::text, t.name, t.hint, t.scopes, t.role, t.created_at, t.last_used_at`,
-		tokenHash))
+		 returning t.id::text, t.user_id::text, t.name, t.hint, t.scopes, t.role, t.created_at, t.last_used_at, u.tier`,
+		tokenHash).Scan(&t.ID, &t.UserID, &t.Name, &t.Hint, &t.Scopes, &t.Role, &t.CreatedAt, &t.LastUsedAt, &t.Tier)
+	return t, notFound(err)
 }
 
 // EnsureSystemUser 返回系统用户（广播内容的所有者），没有就创建。
@@ -322,4 +327,49 @@ func (s *Store) AdminSetUserDisabled(ctx context.Context, userID string, disable
 		return ErrNotFound
 	}
 	return nil
+}
+
+// AdminSetUserTier 是管理员操作：把一个用户设成免费（free）或付费（paid）。马上生效。
+func (s *Store) AdminSetUserTier(ctx context.Context, userID, tier string) error {
+	tag, err := s.Pool.Exec(ctx,
+		`update users set tier = $2 where id = $1 and kind = 'person'`, userID, tier)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UserInfo 是管理员列用户时看到的一行。
+type UserInfo struct {
+	ID           string
+	Tier         string
+	CreatedAt    time.Time
+	LastActiveAt *time.Time
+	Disabled     bool
+	Devices      int // 没被移除的设备数
+}
+
+// AdminListUsers 列出所有用户（不含系统用户），最近活跃的在前。
+func (s *Store) AdminListUsers(ctx context.Context) ([]UserInfo, error) {
+	rows, err := s.Pool.Query(ctx,
+		`select u.id::text, u.tier, u.created_at, u.last_active_at, u.disabled_at is not null,
+		        (select count(*) from devices d where d.user_id = u.id and d.revoked_at is null)
+		 from users u where u.kind = 'person'
+		 order by u.last_active_at desc nulls last, u.created_at desc`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UserInfo
+	for rows.Next() {
+		var u UserInfo
+		if err := rows.Scan(&u.ID, &u.Tier, &u.CreatedAt, &u.LastActiveAt, &u.Disabled, &u.Devices); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
 }

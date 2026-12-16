@@ -28,6 +28,12 @@ public enum ServerAddress {
         }
     }
 
+    /// 打包时写进 App 的默认服务器（Info.plist 的 DADefaultServer，可以只写主机名）。没写或写得不对就是没有。
+    public static func preset(_ configured: String?) -> URL? {
+        guard let configured, !configured.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return try? parse(configured).get()
+    }
+
     /// 本机、局域网、Tailscale 这类不经过公网的地址。
     public static func isLocal(_ host: String) -> Bool {
         let host = host.lowercased()

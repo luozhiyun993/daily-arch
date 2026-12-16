@@ -191,16 +191,23 @@ curl -sS "$DAILY_ARCH_URL/v1/push/scenes" -H "Authorization: Bearer $DAILY_ARCH_
 | 503 | 服务端暂停了推送 | 停下并告诉用户 |
 | 507 | 用户的个人内容存满了 | 告诉用户，由用户决定撤回哪些旧内容 |
 
-配额（每用户每天新建的条数，更新已有内容不占配额）：一卒 20 条，日读 20 篇，实战 5 个。用 `GET /v1/push/quota` 查看余量：
+配额（每天新建的条数，更新已有内容不占配额）跟用户的账户等级有关，数值由服务器定，以 `GET /v1/push/quota` 返回的为准：
+
+- **免费账户**（`"tier": "free"`）：三类内容加在一起每天有一个总数（默认 20 条，见 `total`），每一类另有自己的上限（默认一卒 20 条，日读 20 篇，实战 5 个）。哪个先到都是 `429 quota_exceeded`。
+- **付费账户**（`"tier": "paid"`）：没有每日配额，`limit` 全是 `null`。
 
 ```json
 {
   "date": "2026-12-07",
+  "tier": "free",
+  "total": { "limit": 20, "used": 1, "remaining": 19 },
   "quota": { "brief": { "limit": 20, "used": 1, "remaining": 19 }, "article": { "limit": 20, "used": 0, "remaining": 20 }, "scene": { "limit": 5, "used": 0, "remaining": 5 } },
   "storage": { "limit": 2000, "used": 37, "remaining": 1963 },
   "resets_at": "2026-12-07T16:00:00Z"
 }
 ```
+
+要推的条数多于 `total.remaining` 时，先告诉用户今天只能推几条，让用户决定推哪些，不要推到一半被拒。旧版服务端没有 `tier` 和 `total` 两项。
 
 `storage` 是这个用户个人的一卒和日读一共存了多少条，满了就是 `507`。`limit` 为 `null` 表示不限。
 

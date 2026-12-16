@@ -35,7 +35,7 @@ open app/DailyArch.xcodeproj
 
 第一次打开是引导页：
 
-- **新建**：填服务器地址（本机是 `http://127.0.0.1:8080`）和注册口令（`server/.env` 里的 `DA_REGISTRATION_CODE`）。之后会显示一次恢复码，请存好。
+- **新建**：填服务器地址（本机是 `http://127.0.0.1:8080`）和注册口令（`server/.env` 里的 `DA_REGISTRATION_CODE`；服务器开放注册时不用填）。之后会显示一次恢复码，请存好。
 - **关联已有数据**：在第一台设备的「我的 → 设备」里生成关联码（10 分钟有效），在第二台设备上填进去，两台就是同一个用户了。也可以填恢复码。
 
 ## 装到自己的 Mac 和 iPhone 上
@@ -71,6 +71,14 @@ cd app && scripts/package-mac.sh        # 得到 .build/package/DailyArch-<版�
 ```
 
 版本号取 `project.yml` 里的 `MARKETING_VERSION`。包是临时签名的（不带开发者证书，证书名里有 Apple ID），也去掉了调试符号（里面有本机的源码路径）；脚本会检查这两点，不满足就不出包。没有公证，别人第一次打开前要运行 `xattr -dr com.apple.quarantine /Applications/DailyArch.app`。每次更新后第一次打开，系统可能会问一次钥匙串密码（临时签名的 App 每个版本在系统眼里都是不同的程序）。
+
+## 默认服务器
+
+打包的人可以把自己的服务器写进包里，新装的 App 打开就连它：引导页不用填地址，服务器开放注册的话点「开始」就进去了。引导页上会写明在默认服务器上新建的账户有什么限制（App 问服务器的 `GET /v1/server` 得到的，比如免费账户每天最多推 20 条、不能用 AI），并且说明服务器可以换成自己的：点「换成自己的」填地址。进去之后，「我的 › 账户」里有账户等级、限制和用户 ID（开通付费账户时发给服务器的运营者）。服务器不分级时没有这一行。
+
+- 地址不在仓库里：`cp Config/Local.xcconfig.example Config/Local.xcconfig`，把里面的 `DA_DEFAULT_SERVER` 改成你的主机名（不写 `https://`），重新构建。`Local.xcconfig` 不进 git。没有这个文件就是没有默认服务器，引导页让用户自己填地址。
+- **只有正式构建（Release）用包里写的地址。** 开发构建（Debug）只认环境变量 `DA_DEFAULT_SERVER`：界面测试是从引导页开始新建用户的，不能一不小心建到线上去。
+- 免费账户在 App 里：提问卡片里不给输入框，写着这是付费账户的功能；选中句子时译文的位置是一行「翻译是付费账户的功能」；「Agent 接入」的配额里多一行「今天一共」。运营者改了等级之后，App 回到前台或进「账户」页时就知道了。
 
 ## 换服务器
 
@@ -163,6 +171,7 @@ cd app/KokoroKit && swift test
 
 - `testCreateReadAndSignOut`：输错口令 → 输对 → 恢复码 → 每日 → 阅读、译文 → 点词、加入复盘、整句、长按选整句 → 在正文上滑动能滚动页面 → 朗读 → 读完了 → 翻日期 → 退出 → 重启仍在引导页。
 - `testScenesReviewAndMe`：一卒加入复盘 → 实战项目、学完一节、各种内容块、对话练习 → 复习一轮 → 手动添加（词典自动带出）→ 条目详情 → 足迹 → 设备（生成关联码）→ Agent 接入（建令牌）→ 退出。
+- `testDefaultServerAndFreeAccount`（要加 `TEST_RUNNER_DA_TIER_TEST=1`）：引导页是默认服务器、没有地址栏和口令栏、写着免费账户的限制 → 换成自己的、再换回来 → 点「开始」直接进去 → 提问卡片和选中翻译都说明是付费账户的功能 → 我的 › 账户里有等级、限制、用户 ID → Agent 接入的配额里有「今天一共」→ 退出后回到默认服务器。服务端要另外配：`DA_OPEN_REGISTRATION=true`、`DA_DEFAULT_TIER=free`，并且配了 AI（假上游就行）。这种配置下新用户都是免费账户，别的提问、翻译测试跑不过，所以平时不跑。
 - `testAskAboutSelection`（要加 `TEST_RUNNER_DA_ASK_TEST=1`）：点词 → 提问 → 选一个常问问题 → 回答一段一段出来 → 追问 → 收起、展开 → 按住拖选一段短语（页面不能跟着滚）→ 上游报余额不足时的提示 → 回答到一半点停止 → 重启后还在 → 删除。它检查的是固定的回答内容，所以服务端的 `DA_AI_BASE_URL` 要指向一个假的上游，平时不跑。假上游是 `server/scripts/fake-ai-upstream.py`（用法在文件开头），它做到：最后一问里有 `FAIL` 时回 402，有 `SLOW` 时慢慢回，第一问的回答以「这里的」开头、以「正因为如此，重试才是安全的」结尾，追问的回答里有 `That is why`。
 - `testReviseMyAnswerAndAddToNotebook`（要加 `TEST_RUNNER_DA_ASK_TEST=1`）：每日顶栏的加号（默认记单词、不带来源）→ 日读导航栏的加号（默认记句子、带来源）→ 点词 → 提问 → 切到「改我的回答」→ 一条要求都不选时发不出去 → 发出 → 改好的句子单独成块 → 加入复盘 → 实战首页和一节里的加号、去掉来源 → 记忆本里的条目带着来源和「我原来写的」→ 我的 › 提问预设里加一条、改一条、删一条 → 回到提问卡片，可选的要求跟着变。同样要对着假的上游跑：最后一问里有「我用英文写了下面这段话」时，它回一行以 `> ` 开头的 `We can generate keys from a counter…`，后面跟几条以 `- ` 开头的说明。
 - `testSelectInsideAnAnswer`（要加 `TEST_RUNNER_DA_ASK_TEST=1`）：点词 → 提问 → 「改我的回答」里写一段带 `PARAGRAPHS` 的话 → 回答里两段改写各成一块、各有一个「加入复盘」（假上游这时只给第一段写「> 」）→ 点我自己写的那一条里的词出释义、没有「提问」→「整句」只到句号为止、有译文 → 点卡片的空白处收起浮窗 → 回答第二段里点词、整句、译文 → 长按说明行里箭头前的英文片段，只选中那一段 → 第二段加入复盘 → 浮窗开着的时候收起卡片，浮窗跟着收起。
@@ -212,6 +221,7 @@ sudo /usr/bin/log collect --device --last 1h --output phone.logarchive
 - **小组件只有 iOS 版**，Mac 上没有做。小组件自己不联网，显示的是 App 上一次拿到的当天的一卒。
 - **只有浅色**：目前强制浅色外观，深色模式还没设计。
 - **开发用的启动变量**（只在 Debug 构建生效）：
+  - `DA_DEFAULT_SERVER=http://127.0.0.1:8080`：把这个地址当成默认服务器，看引导页带默认服务器时的样子（开发构建不用包里写的那个，见「默认服务器」）。
   - `DA_AUTOSETUP_URL` + `DA_AUTOSETUP_CODE`：跳过引导页自动注册；换成 `DA_AUTOLINK_CODE` 则是用关联码或恢复码关联已有用户。
   - `DA_RESET=1`：启动时清掉本机凭证和改过的提问预设。`DA_SECTION=scenes|review|me`：启动后停在某个栏目。`DA_OPEN_FIRST_ARTICLE=1`：自动打开第一篇。
   - `DA_CHECK_SECONDS=3`：把「每 15 分钟问一次有没有新内容」调短。`DA_NOTIFY_ALWAYS=1`：App 在前台时也发通知。`DA_DUMP_PENDING=1`：把排好的复盘提醒打印出来。

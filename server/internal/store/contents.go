@@ -73,9 +73,36 @@ type PushParams struct {
 	Notify      bool
 
 	// 以下限制只在「新建」时检查，更新已有内容不受限。<= 0 表示不限。
-	DailyQuota       int
+	DailyQuota       int // 这一类内容今天能新建多少
+	DailyTotal       int // 各类内容（含实战项目）加在一起今天能新建多少
 	DayStart         time.Time
 	MaxPersonalItems int
+}
+
+// checkDailyQuota 在事务里检查今天的新建数有没有到上限。perKind 和 total 都 <= 0 时什么都不查。
+// 先锁住用户行：同一个用户并发推送时排队，数出来的才准。
+func checkDailyQuota(ctx context.Context, tx pgx.Tx, userID, kind string, dayStart time.Time, perKind, total int) error {
+	if perKind <= 0 && total <= 0 {
+		return nil
+	}
+	var locked string
+	if err := tx.QueryRow(ctx, `select id::text from users where id = $1 for update`, userID).Scan(&locked); err != nil {
+		return err
+	}
+	var ofKind, all int
+	if err := tx.QueryRow(ctx,
+		`select count(*) filter (where kind = $2), count(*) from push_logs
+		 where user_id = $1 and status = 'created' and created_at >= $3`,
+		userID, kind, dayStart).Scan(&ofKind, &all); err != nil {
+		return err
+	}
+	if total > 0 && all >= total {
+		return ErrQuotaTotal
+	}
+	if perKind > 0 && ofKind >= perKind {
+		return ErrQuota
+	}
+	return nil
 }
 
 // PushResult 是推送的结果。
@@ -106,17 +133,8 @@ func (s *Store) PushContent(ctx context.Context, p PushParams) (PushResult, erro
 	created := !exists || deleted
 
 	if created {
-		if p.DailyQuota > 0 {
-			var n int
-			if err := tx.QueryRow(ctx,
-				`select count(*) from push_logs
-				 where user_id = $1 and kind = $2 and status = 'created' and created_at >= $3`,
-				p.OwnerUserID, p.Kind, p.DayStart).Scan(&n); err != nil {
-				return PushResult{}, err
-			}
-			if n >= p.DailyQuota {
-				return PushResult{}, ErrQuota
-			}
+		if err := checkDailyQuota(ctx, tx, p.OwnerUserID, p.Kind, p.DayStart, p.DailyQuota, p.DailyTotal); err != nil {
+			return PushResult{}, err
 		}
 		if p.MaxPersonalItems > 0 && p.Scope == "personal" {
 			var n int

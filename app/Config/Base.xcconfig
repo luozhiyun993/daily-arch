@@ -1,0 +1,8 @@
+// App 的构建配置。工程由 project.yml 生成，两种构建（Debug / Release）都用这一份。
+
+// 默认服务器：新装的 App 打开时直接连它，引导页上不用填地址（用户仍然可以换成自己的）。
+// 留空就是没有默认服务器，引导页让用户自己填。
+// 要设的话写在旁边的 Local.xcconfig 里（不进 git，照 Local.xcconfig.example 写），只写主机名。
+DA_DEFAULT_SERVER =
+
+#include? "Local.xcconfig"

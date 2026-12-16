@@ -29,14 +29,17 @@ type Client struct {
 	maxTokens int
 	// thinking 为 enabled 或 disabled 时原样传给上游；为空时不带这个字段（给不认识它的服务用）。
 	thinking string
-	http     *http.Client
+	// usage 为 true 时请求里带 stream_options.include_usage，让上游在回答结束时报这次用了多少 token。
+	usage bool
+	http  *http.Client
 }
 
 // New 创建客户端。baseURL 形如 https://api.deepseek.com，后面会接 /chat/completions。
-func New(baseURL, apiKey, model string, maxTokens int, thinking string) *Client {
+// usage 表示要不要让上游报 token 用量（个别兼容服务不认识这个参数，可以关掉）。
+func New(baseURL, apiKey, model string, maxTokens int, thinking string, usage bool) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"), apiKey: apiKey, model: model,
-		maxTokens: maxTokens, thinking: thinking,
+		maxTokens: maxTokens, thinking: thinking, usage: usage,
 		// 不设总超时：回答是边生成边传的，总时长由调用方的 context 控制。
 		http: &http.Client{Transport: &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
@@ -66,27 +69,46 @@ type thinkingParam struct {
 	Type string `json:"type"`
 }
 
+type streamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
 type chatRequest struct {
-	Model       string         `json:"model"`
-	Messages    []Message      `json:"messages"`
-	Stream      bool           `json:"stream"`
-	MaxTokens   int            `json:"max_tokens,omitempty"`
-	Temperature float64        `json:"temperature"`
-	Thinking    *thinkingParam `json:"thinking,omitempty"`
+	Model         string         `json:"model"`
+	Messages      []Message      `json:"messages"`
+	Stream        bool           `json:"stream"`
+	StreamOptions *streamOptions `json:"stream_options,omitempty"`
+	MaxTokens     int            `json:"max_tokens,omitempty"`
+	Temperature   float64        `json:"temperature"`
+	Thinking      *thinkingParam `json:"thinking,omitempty"`
+}
+
+// Usage 是上游报的一次回答的 token 用量。
+type Usage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
 }
 
 // Stream 是一次进行中的回答。用完必须 Close。
 type Stream struct {
-	body io.ReadCloser
-	rd   *bufio.Reader
-	done bool
+	body  io.ReadCloser
+	rd    *bufio.Reader
+	done  bool
+	usage Usage
 }
+
+// Usage 返回到目前为止上游报的用量。上游在回答结束时才报，所以要等 Next 返回 io.EOF 之后再问；
+// 上游没报、或者回答中途断了，就是零。
+func (s *Stream) Usage() Usage { return s.usage }
 
 // Open 发起一次流式对话。上游返回非 200 时得到 *UpstreamError。
 func (c *Client) Open(ctx context.Context, messages []Message) (*Stream, error) {
 	in := chatRequest{Model: c.model, Messages: messages, Stream: true, MaxTokens: c.maxTokens, Temperature: 0.3}
 	if c.thinking != "" {
 		in.Thinking = &thinkingParam{Type: c.thinking}
+	}
+	if c.usage {
+		in.StreamOptions = &streamOptions{IncludeUsage: true}
 	}
 	raw, err := json.Marshal(in)
 	if err != nil {
@@ -117,6 +139,8 @@ type chatChunk struct {
 			Content string `json:"content"`
 		} `json:"delta"`
 	} `json:"choices"`
+	// 用量在最后一个事件里（那个事件的 choices 是空的）；别的事件里是 null
+	Usage *Usage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
@@ -153,6 +177,9 @@ func (s *Stream) Next() (string, error) {
 		}
 		if chunk.Error != nil {
 			return "", fmt.Errorf("upstream error in stream: %s", chunk.Error.Message)
+		}
+		if u := chunk.Usage; u != nil && (u.PromptTokens > 0 || u.CompletionTokens > 0) {
+			s.usage = *u
 		}
 		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
 			return chunk.Choices[0].Delta.Content, nil

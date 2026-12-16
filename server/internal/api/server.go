@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"reflect"
 	"regexp"
 	"runtime/debug"
@@ -45,13 +46,16 @@ type Server struct {
 // New 创建接口层。
 func New(cfg config.Config, st *store.Store, log *slog.Logger) *Server {
 	l := cfg.Limits
+	if cfg.DefaultTier == "" { // 没经过 config.Load 直接拼出来的配置（测试）
+		cfg.DefaultTier = config.TierPaid
+	}
 	var ai *llm.Client
 	if cfg.AI.Enabled() {
 		thinking := cfg.AI.Thinking
 		if thinking == "omit" {
 			thinking = ""
 		}
-		ai = llm.New(cfg.AI.BaseURL, cfg.AI.APIKey, cfg.AI.Model, cfg.AI.MaxTokens, thinking)
+		ai = llm.New(cfg.AI.BaseURL, cfg.AI.APIKey, cfg.AI.Model, cfg.AI.MaxTokens, thinking, cfg.AI.ReportUsage)
 	}
 	return &Server{
 		cfg: cfg, st: st, log: log, now: time.Now, ai: ai,
@@ -71,11 +75,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.health)
 
 	// 还没有身份时调用的接口
+	mux.HandleFunc("GET /v1/server", s.serverInfo)
 	mux.HandleFunc("POST /v1/users", s.createUser)
 	mux.HandleFunc("POST /v1/devices/link", s.linkDevice)
 	mux.HandleFunc("POST /v1/sessions", s.createSession)
 
 	// 客户端接口：会话令牌
+	mux.Handle("GET /v1/account", s.client(s.account))
 	mux.Handle("POST /v1/link-codes", s.client(s.createLinkCode))
 	mux.Handle("GET /v1/devices", s.client(s.listDevices))
 	mux.Handle("DELETE /v1/devices/{id}", s.client(s.deleteDevice))
@@ -109,6 +115,14 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /v1/push/scenes", s.agent(s.pushedScenes))
 	mux.Handle("POST /v1/push/validate", s.agent(s.validate))
 	mux.Handle("DELETE /v1/push/{id}", s.agent(s.deletePush))
+
+	// 看板：页面本身谁都能打开（里面没有数据），数据接口要管理员令牌
+	mux.HandleFunc("GET /admin", s.adminPage)
+	mux.HandleFunc("GET /admin/{file}", s.adminPage)
+	mux.Handle("GET /admin/{$}", http.RedirectHandler("/admin", http.StatusMovedPermanently))
+	mux.Handle("GET /v1/admin/overview", s.admin(s.adminOverview))
+	mux.Handle("GET /v1/admin/users", s.admin(s.adminUsers))
+	mux.Handle("PATCH /v1/admin/users/{id}", s.admin(s.adminUpdateUser))
 
 	// 两种身份都能查配额：Agent 推之前自查，App 的「Agent 接入」页展示
 	mux.HandleFunc("GET /v1/push/quota", s.quota)
@@ -172,6 +186,7 @@ func (s *Server) wrap(next http.Handler) http.Handler {
 type clientAuth struct {
 	UserID   string
 	DeviceID string
+	Tier     string // free 或 paid
 }
 
 type clientHandler func(w http.ResponseWriter, r *http.Request, c clientAuth)
@@ -184,7 +199,7 @@ func (s *Server) client(h clientHandler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "invalid_session", "a session token is required")
 			return
 		}
-		userID, deviceID, err := s.st.SessionAuth(r.Context(), secret.Hash(tok))
+		userID, deviceID, tier, err := s.st.SessionAuth(r.Context(), secret.Hash(tok))
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusUnauthorized, "invalid_session", "session expired or device removed")
 			return
@@ -196,7 +211,7 @@ func (s *Server) client(h clientHandler) http.Handler {
 		if err := s.st.TouchDevice(r.Context(), deviceID); err != nil {
 			s.log.Warn("touch device", "error", err)
 		}
-		h(w, r, clientAuth{UserID: userID, DeviceID: deviceID})
+		h(w, r, clientAuth{UserID: userID, DeviceID: deviceID, Tier: tier})
 	})
 }
 
@@ -274,19 +289,38 @@ func bearer(r *http.Request) string {
 	return ""
 }
 
+// 返回值只用来给限流分组，所以 IPv6 地址归并到 /64：一个用户手里通常有一整段 /64，
+// 按单个地址算的话换个地址就绕过去了（开放注册时，注册只靠这一层限流挡着）。
 func (s *Server) clientIP(r *http.Request) string {
 	if s.cfg.TrustProxy {
 		// 取最右边一段：那是我们自己的反向代理写进去的，客户端伪造不了。
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 			parts := strings.Split(xff, ",")
-			return strings.TrimSpace(parts[len(parts)-1])
+			return rateKey(strings.TrimSpace(parts[len(parts)-1]))
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
 	}
-	return host
+	return rateKey(host)
+}
+
+// rateKey 把客户端地址变成限流用的键：IPv4 原样，IPv6 取 /64 前缀，认不出来的原样。
+func rateKey(host string) string {
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	addr = addr.Unmap().WithZone("")
+	if addr.Is4() {
+		return addr.String()
+	}
+	prefix, err := addr.Prefix(64)
+	if err != nil {
+		return addr.String()
+	}
+	return prefix.String()
 }
 
 // readBody 读出请求体，超过上限时回 413。

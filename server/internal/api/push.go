@@ -109,12 +109,16 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request, t store.APIToken, 
 		Body: p.Body, Meta: string(meta), Notify: p.Notify,
 	}
 	if t.Role != "admin" { // 运营者的广播不受个人配额限制
-		params.DailyQuota = s.cfg.Limits.Quota(kind)
+		params.DailyQuota, params.DailyTotal = s.dailyQuota(t.Tier, kind)
 		params.DayStart = dayStart
 		params.MaxPersonalItems = s.cfg.Limits.MaxPersonalItems
 	}
 	res, err := s.st.PushContent(r.Context(), params)
 	switch {
+	case errors.Is(err, store.ErrQuotaTotal):
+		s.logRejected(r, t, kind, p.ExternalID, "daily quota for free accounts exceeded")
+		s.totalQuotaExceeded(w, dayStart)
+		return
 	case errors.Is(err, store.ErrQuota):
 		s.logRejected(r, t, kind, p.ExternalID, "daily quota exceeded")
 		tooMany(w, dayStart.AddDate(0, 0, 1).Sub(s.now()), "quota_exceeded",
@@ -209,16 +213,16 @@ type quotaItem struct {
 func (s *Server) quota(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(bearer(r), secret.SessionPrefix) {
 		s.client(func(w http.ResponseWriter, r *http.Request, c clientAuth) {
-			s.writeQuota(w, r, c.UserID, false)
+			s.writeQuota(w, r, c.UserID, c.Tier, false)
 		}).ServeHTTP(w, r)
 		return
 	}
 	s.agent(func(w http.ResponseWriter, r *http.Request, t store.APIToken) {
-		s.writeQuota(w, r, t.UserID, t.Role == "admin")
+		s.writeQuota(w, r, t.UserID, t.Tier, t.Role == "admin")
 	}).ServeHTTP(w, r)
 }
 
-func (s *Server) writeQuota(w http.ResponseWriter, r *http.Request, userID string, unlimited bool) {
+func (s *Server) writeQuota(w http.ResponseWriter, r *http.Request, userID, tier string, unlimited bool) {
 	day, dayStart := s.today()
 	usage, err := s.st.QuotaUsage(r.Context(), userID, dayStart)
 	if err != nil {
@@ -233,13 +237,23 @@ func (s *Server) writeQuota(w http.ResponseWriter, r *http.Request, userID strin
 		return quotaItem{Limit: &limit, Used: used, Remaining: &remaining}
 	}
 	quota := map[string]quotaItem{}
+	created, totalLimit := 0, 0
 	for _, kind := range allScopes {
-		quota[kind] = item(s.cfg.Limits.Quota(kind), usage.Created[kind])
+		perKind, total := s.dailyQuota(tier, kind)
+		quota[kind] = item(perKind, usage.Created[kind])
+		created += usage.Created[kind]
+		totalLimit = total
+	}
+	if unlimited {
+		tier = ""
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"date":      day,
 		"resets_at": dayStart.AddDate(0, 0, 1).UTC().Format(time.RFC3339),
+		"tier":      tier, // 管理员令牌是空串
 		"quota":     quota,
-		"storage":   item(s.cfg.Limits.MaxPersonalItems, usage.PersonalItems),
+		// 各类内容加在一起今天能新建多少：免费用户有这个上限，付费用户没有
+		"total":   item(totalLimit, created),
+		"storage": item(s.cfg.Limits.MaxPersonalItems, usage.PersonalItems),
 	})
 }

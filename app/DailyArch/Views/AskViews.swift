@@ -261,6 +261,7 @@ private struct AskComposer: View {
     var focusOnAppear = false
     let send: (String, [AskPreset]?) -> Void
 
+    @Environment(AppModel.self) private var app
     @State private var revising: Bool
     @State private var text = ""
     @AppStorage(AskPreset.storageKey) private var presetData = Data()
@@ -284,6 +285,20 @@ private struct AskComposer: View {
     private var ready: Bool { !trimmed.isEmpty && (!revising || (!chosen.isEmpty && !tooLong)) }
 
     var body: some View {
+        if app.account?.askLocked == true {
+            // 免费账户：不让写了再被服务器拒，直接说清楚
+            Text("向 AI 提问和「改我的回答」是付费账户的功能。你现在是免费账户，开通方式在「我的 › 账户」里。")
+                .font(.system(size: 13))
+                .foregroundStyle(Palette.secondary)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("ask-locked")
+        } else {
+            composer
+        }
+    }
+
+    private var composer: some View {
         VStack(alignment: .leading, spacing: 10) {
             Picker("方式", selection: $revising) {
                 Text("问它").tag(false)

@@ -16,8 +16,8 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.4.5"
-    CURRENT_PROJECT_VERSION: "9"
+    MARKETING_VERSION: "0.5.0"
+    CURRENT_PROJECT_VERSION: "10"
 targets:
   DailyArch:
     type: application
@@ -30,6 +30,10 @@ targets:
       - path: KokoroAssets
         type: folder
         buildPhase: resources
+    # 默认服务器的地址从这里来（见文件里的说明）
+    configFiles:
+      Debug: Config/Base.xcconfig
+      Release: Config/Base.xcconfig
     dependencies:
       - package: DailyArchKit
       - package: KokoroKit
@@ -57,6 +61,8 @@ targets:
           - dev.dailyarch.app.refresh
         # 开发团队的前缀，和小组件共用钥匙串分组时要用
         DAKeychainPrefix: $(AppIdentifierPrefix)
+        # 默认服务器的主机名，来自 Config/Base.xcconfig；空的就是没有
+        DADefaultServer: $(DA_DEFAULT_SERVER)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.dailyarch.app

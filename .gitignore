@@ -14,3 +14,5 @@ DerivedData/
 /app/build-ios/
 # 交接文档只留在本机：里面有部署和本机环境的细节，不进公开仓库
 /HANDOFF.md
+# 默认服务器的地址（打包者自己的域名），不进公开仓库
+/app/Config/Local.xcconfig

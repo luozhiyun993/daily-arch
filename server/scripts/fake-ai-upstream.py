@@ -61,6 +61,9 @@ class H(BaseHTTPRequestHandler):
                 chunk = {"choices": [{"delta": {"content": answer[i:i + step]}}]}
                 self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n"); self.wfile.flush()
                 time.sleep(1.0 if slow else 0.03)
+            if (body.get("stream_options") or {}).get("include_usage"):
+                usage = {"prompt_tokens": sum(len(m["content"]) for m in msgs) // 2, "completion_tokens": len(answer)}
+                self.wfile.write(("data: " + json.dumps({"choices": [], "usage": usage}) + "\n\n").encode())
             self.wfile.write(b"data: [DONE]\n\n"); self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass

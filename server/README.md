@@ -1,6 +1,6 @@
 # Daily Arch 服务端
 
-Go + PostgreSQL。功能：新建用户、设备关联、Agent 令牌、限流和配额、三种内容（一卒 / 日读 / 实战）的写入和读取、查词典、学习数据同步。接口定义见 [设计文档第 7 节](../docs/DESIGN.md)，推送的请求体格式见 [推送 Skill](../skills/daily-arch-push/SKILL.md)。
+Go + PostgreSQL。功能：新建用户、设备关联、用户分级（免费 / 付费）、Agent 令牌、限流和配额、三种内容（一卒 / 日读 / 实战）的写入和读取、查词典、学习数据同步。接口定义见 [设计文档第 7 节](../docs/DESIGN.md)，推送的请求体格式见 [推送 Skill](../skills/daily-arch-push/SKILL.md)。
 
 ## 跑起来
 
@@ -92,10 +92,52 @@ docker compose exec server dailyarch admin-token -name broadcast
 docker compose exec server dailyarch admin-token -name NAME   # 创建管理员令牌
 docker compose exec server dailyarch revoke-token TOKEN_ID    # 吊销任意令牌
 docker compose exec server dailyarch disable-user USER_ID     # 禁用用户，加 -undo 恢复
+docker compose exec server dailyarch users                    # 列出用户：ID、等级、最近活跃时间
+docker compose exec server dailyarch set-tier USER_ID paid    # 把用户设成付费（paid）或免费（free）；看板里也能改
 docker compose exec -T server dailyarch import-dict - < ecdict.csv   # 导入词典，见上面「词典」
 ```
 
 被禁用的用户，设备凭证、会话、访问令牌、恢复码全部失效。要暂停所有人的推送，把 `.env` 里的 `DA_WRITES_ENABLED` 设成 `false` 再 `docker compose up -d`。
+
+## 用户分级
+
+用户分两级：免费（`free`）和付费（`paid`）。
+
+| | 免费 | 付费 |
+|---|---|---|
+| Agent 每天能新推的内容 | 一共 `DA_FREE_PUSH_PER_DAY` 条（默认 20，一卒、日读、实战加在一起），同时受每类的 `DA_QUOTA_*` 限制 | 不限 |
+| 向 AI 提问、让 AI 改写 | 不能（`DA_FREE_AI=true` 可以放开） | 能，受 `DA_AI_PER_DAY` 限制 |
+| 选中翻译 | 不能（`DA_FREE_TRANSLATE=true` 可以放开） | 能，受 `DA_AI_TRANSLATE_PER_DAY` 限制 |
+
+个人内容总数（`DA_MAX_PERSONAL_ITEMS`）、令牌数、请求频率这些防滥用的上限两级都一样。
+
+- 新用户是哪一级由 `DA_DEFAULT_TIER` 决定。**默认是 `paid`**，也就是不分级，和加这个功能之前一样：自己搭、自己用的服务器什么都不用改。
+- 要对外开放的服务器：`DA_OPEN_REGISTRATION=true`（不用注册口令就能新建用户）加 `DA_DEFAULT_TIER=free`。新来的人是免费账户，花不到 AI 的钱；按地址的注册限流（`DA_REGISTER_PER_HOUR`）照常生效。
+- 把某个人改成付费：让他在 App 的「我的 › 账户」里复制用户 ID 发给你，然后在看板（见下一节）里搜这个 ID，点「付费」。马上生效，他不用重新登录，Agent 的令牌也不用换。命令行也能改：`dailyarch set-tier USER_ID paid`，改回去是 `set-tier USER_ID free`。
+- 升级到带分级的版本时，库里已经有的用户全部记成付费（迁移 `0005_tiers.sql`），待遇不变。
+- 服务端不管收钱这件事，只记等级。
+- 免费用户调提问或翻译接口返回 `403 upgrade_required`；每日总数用完返回 `429 quota_exceeded`。
+- `GET /v1/server`（不用登录）返回这台服务器怎么收新用户（`open` / `code` / `closed`）和新账户的限制，App 的引导页靠它写说明；`GET /v1/account` 返回登录着的用户的 ID、等级和限制。
+
+## 看板
+
+浏览器打开 `服务器地址/admin`（本机是 <http://127.0.0.1:8080/admin>），填管理员令牌（`dailyarch admin-token -name dashboard` 建一个专门给看板用的）。
+
+- **今天**：用户数（免费、付费各多少）、今天活跃的人数、推送的条数、AI 提问和选中翻译的次数、花掉的 token，旁边是昨天的数。
+- **最近 30 天**：三张图，每天的推送、AI 调用（提问和翻译）、token（输入和输出）。鼠标移上去看那一天的数；「看表格」是同样的数字列成表。
+- **用户**：每人一行，有用户 ID、设备名、推送 / 提问 / 翻译 / token、最近活跃和注册时间。用量可以看今天、最近 7 天、最近 30 天；可以只看免费或付费、按 ID / 备注 / 设备名搜、点表头排序。
+  - **改等级**：点那一行的「免费」或「付费」，马上生效。
+  - **备注**：给用户写一行字（这个人是谁、什么时候开通的）。只有看板看得到，用户自己看不到。
+  - 看「今天」时，免费用户的推送写成「已用 / 上限」。
+
+几件要知道的事：
+
+- 页面本身谁都能打开，里面没有数据；数据接口（`GET /v1/admin/overview`、`GET /v1/admin/users?days=N`、`PATCH /v1/admin/users/{id}`）只认管理员令牌，普通用户的 Agent 令牌和会话令牌都不行。**管理员令牌能看到全部用户、能改等级、能推广播，别给别人。** 不用了就 `revoke-token`。
+- 令牌存在浏览器的那一个标签页里（`sessionStorage`），关掉标签页就没了，不写 cookie。放在公网上时要走 HTTPS。
+- 页面不加载任何外部资源，内容安全策略只允许它自己的脚本和样式。
+- **token 是上游在每次回答结束时报的**（请求里带 `stream_options.include_usage`）。用户中途点了停止、或者连接断了的那一次记不到，所以这个数比账单略少，看趋势和「谁用得多」够用，对账以上游的账单为准。上游不认识这个参数时设 `DA_AI_REPORT_USAGE=false`，token 就一直是 0，次数照常记。升级到这个版本之前的 token 没有记录。
+- 推送只算用户的 Agent 推的，运营者自己推的广播不算。「活跃」指当天推过内容或用过 AI，光打开 App 读文章不算（服务端不按天记这个）。
+- 一天从哪里算起跟配额一样，按 `DA_TZ`。
 
 ## 配置
 
@@ -104,7 +146,11 @@ docker compose exec -T server dailyarch import-dict - < ecdict.csv   # 导入词
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `DA_DATABASE_URL` | 必填 | PostgreSQL 连接地址（Compose 里自动拼好） |
-| `DA_REGISTRATION_CODE` | 空 | 注册口令。为空时不允许新建用户 |
+| `DA_REGISTRATION_CODE` | 空 | 注册口令。为空时不允许新建用户（除非开放注册） |
+| `DA_OPEN_REGISTRATION` | `false` | 设为 `true` 后不用注册口令就能新建用户 |
+| `DA_DEFAULT_TIER` | `paid` | 新用户的等级：`free` 或 `paid`。见上面「用户分级」 |
+| `DA_FREE_PUSH_PER_DAY` | `20` | 免费用户每天新建的内容总数，`0` 表示不限 |
+| `DA_FREE_AI` / `DA_FREE_TRANSLATE` | `false` / `false` | 免费用户能不能提问、能不能用选中翻译 |
 | `DA_LISTEN` | `:8080` | 监听地址 |
 | `DA_TIMEZONE` | `Asia/Shanghai` | 内容属于哪一天、配额何时重置，都按它算 |
 | `DA_WRITES_ENABLED` | `true` | 全局写入开关 |
@@ -113,13 +159,14 @@ docker compose exec -T server dailyarch import-dict - < ecdict.csv   # 导入词
 | `DA_RATE_PER_MIN` | `30` | 每个访问令牌每分钟的请求数 |
 | `DA_IP_RATE_PER_MIN` | `300` | 每个地址每分钟的请求数 |
 | `DA_REGISTER_PER_HOUR` | `5` | 每个地址每小时的注册尝试次数 |
-| `DA_QUOTA_BRIEF` / `DA_QUOTA_ARTICLE` / `DA_QUOTA_SCENE` | `20` / `20` / `5` | 每用户每天新建的条数 |
+| `DA_QUOTA_BRIEF` / `DA_QUOTA_ARTICLE` / `DA_QUOTA_SCENE` | `20` / `20` / `5` | 免费用户每天新建的条数（每类各算各的）。付费用户没有每日配额 |
 | `DA_MAX_TOKENS` | `5` | 每用户的访问令牌数 |
 | `DA_MAX_PERSONAL_ITEMS` | `2000` | 每用户的个人内容条数 |
 | `DA_MAX_SYNC_RECORDS` | `200000` | 每用户的学习数据条数（记忆本条目、复习记录、进度、足迹、提问加起来）。超过后同步返回 `507 storage_full` |
 | `DA_AI_API_KEY` | 空 | 划词提问用的密钥。为空时这个功能关闭（`/v1/ai/ask` 返回 `503 ai_disabled`） |
 | `DA_AI_BASE_URL` | `https://api.deepseek.com` | AI 服务的地址。任何兼容 OpenAI `/chat/completions` 的服务都行 |
 | `DA_AI_MODEL` | `deepseek-flash` | 模型名 |
+| `DA_AI_REPORT_USAGE` | `true` | 让上游报每次回答用了多少 token，看板上的 token 靠它。上游不认识 `stream_options` 时设为 `false` |
 | `DA_AI_THINKING` | `disabled` | `disabled` / `enabled` 会在请求里带上 `thinking` 参数；`omit` 不带（换成不认识这个参数的服务时用） |
 | `DA_AI_MAX_TOKENS` | `1500` | 一次回答的长度上限 |
 | `DA_AI_PER_DAY` | `200` | 每用户每天能问的次数 |
@@ -127,7 +174,7 @@ docker compose exec -T server dailyarch import-dict - < ecdict.csv   # 导入词
 | `DA_AI_TRANSLATE_PER_DAY` | `1000` | 每用户每天能翻译的次数（选中文字时的翻译，和提问分开算） |
 | `DA_AI_TRANSLATE_PER_MIN` | `60` | 每用户每分钟能翻译的次数 |
 
-`DA_REGISTER_PER_HOUR` 和 `DA_AI_API_KEY`、`DA_AI_BASE_URL`、`DA_AI_MODEL`、`DA_AI_THINKING`、`DA_AI_PER_DAY` 可以在 `.env` 里设。其余的限流和配额变量没有写进 `docker-compose.yml`，要改的话在 `server` 的 `environment` 里加一行。
+`DA_REGISTER_PER_HOUR`、`DA_OPEN_REGISTRATION`、`DA_DEFAULT_TIER`、`DA_FREE_PUSH_PER_DAY`、`DA_FREE_AI`、`DA_FREE_TRANSLATE` 和 `DA_AI_API_KEY`、`DA_AI_BASE_URL`、`DA_AI_MODEL`、`DA_AI_THINKING`、`DA_AI_PER_DAY` 可以在 `.env` 里设。其余的限流和配额变量没有写进 `docker-compose.yml`，要改的话在 `server` 的 `environment` 里加一行。
 
 本地开发跑界面测试时每次都会新建用户，5 次一小时不够用，可以在 `.env` 里把 `DA_REGISTER_PER_HOUR` 调大。放到公网之前记得去掉。
 
@@ -236,7 +283,8 @@ DA_DATABASE_URL="$DA_TEST_DATABASE_URL" DA_REGISTRATION_CODE=dev go run ./cmd/da
 
 ```
 cmd/dailyarch/        入口和管理命令
-internal/api/         HTTP 接口：路由、认证、校验、推送、读取、词典、同步、提问
+internal/api/         HTTP 接口：路由、认证、校验、推送、读取、词典、同步、提问、看板的数据
+internal/api/admin/   看板的页面（三个静态文件，编进可执行文件里，没有构建步骤）
 internal/llm/         调 AI 服务的流式接口（OpenAI 兼容）
 internal/store/       数据访问和迁移
 internal/dict/        查词时的词形还原
@@ -252,5 +300,7 @@ scripts/              推示例内容的脚本；给 App 界面测试用的假 A
 
 - 超过 180 天的个人日读自动清理。记忆本现在只记下来源的 id 和标题，不依赖原文，所以清理不会弄坏记忆本，只是还没写。
 - 数据库没有定时备份。
+- 付费账户只能由运营者手动开通（看板或 `set-tier`）：没有兑换码之类的自助方式，没有到期时间，服务端不管收钱。
+- 看板没有按 token 算钱（各家模型价格不一样，也会变）；不能在看板上禁用用户、吊销令牌，这两件事还是用命令行。
 - 实战项目不支持 `publish_at`（定时发布），推上来立刻可见。
 - 限流的计数在进程内存里，重启后清零；只跑一个实例时够用。

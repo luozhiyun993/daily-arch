@@ -31,6 +31,17 @@ func (s *Store) UseAITranslation(ctx context.Context, userID, day string, limit 
 	return used, err
 }
 
+// AddAITokens 把一次回答用掉的 token 加到用户当天的用量上。
+func (s *Store) AddAITokens(ctx context.Context, userID, day string, prompt, completion int) error {
+	_, err := s.Pool.Exec(ctx,
+		`insert into ai_usage as u (user_id, day, prompt_tokens, completion_tokens) values ($1, $2::date, $3, $4)
+		 on conflict (user_id, day) do update set
+		   prompt_tokens = u.prompt_tokens + excluded.prompt_tokens,
+		   completion_tokens = u.completion_tokens + excluded.completion_tokens`,
+		userID, day, prompt, completion)
+	return err
+}
+
 // AIUsed 返回用户在某一天已经提问和翻译的次数。
 func (s *Store) AIUsed(ctx context.Context, userID, day string) (requests, translations int, err error) {
 	err = s.Pool.QueryRow(ctx,

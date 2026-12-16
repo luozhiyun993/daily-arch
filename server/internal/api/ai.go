@@ -140,12 +140,14 @@ func (s *Server) aiStatus(w http.ResponseWriter, r *http.Request, c clientAuth) 
 		s.fail(w, r, err)
 		return
 	}
-	out := map[string]any{"enabled": s.ai != nil, "date": day, "used": used}
+	plan := s.plan(c.Tier)
+	// allowed：这个用户的等级让不让用。enabled 说的是服务器有没有配 AI，两个都是 true 才能问。
+	out := map[string]any{"enabled": s.ai != nil, "allowed": plan.AI, "date": day, "used": used}
 	if limit := s.cfg.Limits.AIPerDay; limit > 0 {
 		out["limit"] = limit
 		out["remaining"] = max(0, limit-used)
 	}
-	translate := map[string]any{"used": translated}
+	translate := map[string]any{"used": translated, "allowed": plan.Translate}
 	if limit := s.cfg.Limits.AITranslatePerDay; limit > 0 {
 		translate["limit"] = limit
 		translate["remaining"] = max(0, limit-translated)
@@ -167,6 +169,10 @@ func (s *Server) aiStatus(w http.ResponseWriter, r *http.Request, c clientAuth) 
 func (s *Server) aiAsk(w http.ResponseWriter, r *http.Request, c clientAuth) {
 	if s.ai == nil {
 		writeError(w, http.StatusServiceUnavailable, "ai_disabled", "AI is not configured on this server")
+		return
+	}
+	if !s.plan(c.Tier).AI {
+		writeError(w, http.StatusForbidden, "upgrade_required", "asking the AI is for paid accounts on this server")
 		return
 	}
 	raw, ok := s.readBodyLimit(w, r, aiMaxBody)
@@ -204,6 +210,7 @@ func (s *Server) aiAsk(w http.ResponseWriter, r *http.Request, c clientAuth) {
 		return
 	}
 	defer stream.Close()
+	defer s.recordAITokens(c.UserID, day, stream)
 
 	rc := http.NewResponseController(w)
 	h := w.Header()
@@ -239,6 +246,21 @@ func (s *Server) aiAsk(w http.ResponseWriter, r *http.Request, c clientAuth) {
 		if !send(map[string]string{"delta": delta}) {
 			return
 		}
+	}
+}
+
+// recordAITokens 把上游报的这次回答的 token 用量记到用户当天的账上，看板用。
+// 上游在回答结束时才报：用户中途点了停止、连接断了，这一次就记不到（次数照常算了）。
+func (s *Server) recordAITokens(userID, day string, stream *llm.Stream) {
+	u := stream.Usage()
+	if u.PromptTokens == 0 && u.CompletionTokens == 0 {
+		return
+	}
+	// 请求的 context 这时可能已经取消了（客户端收完就断开），用量照样要记
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.st.AddAITokens(ctx, userID, day, u.PromptTokens, u.CompletionTokens); err != nil {
+		s.log.Warn("record ai tokens", "error", err)
 	}
 }
 
@@ -319,6 +341,10 @@ func (s *Server) aiTranslate(w http.ResponseWriter, r *http.Request, c clientAut
 		writeError(w, http.StatusServiceUnavailable, "ai_disabled", "AI is not configured on this server")
 		return
 	}
+	if !s.plan(c.Tier).Translate {
+		writeError(w, http.StatusForbidden, "upgrade_required", "AI translation is for paid accounts on this server")
+		return
+	}
 	raw, ok := s.readBodyLimit(w, r, aiMaxBody)
 	if !ok {
 		return
@@ -353,6 +379,7 @@ func (s *Server) aiTranslate(w http.ResponseWriter, r *http.Request, c clientAut
 		return
 	}
 	defer stream.Close()
+	defer s.recordAITokens(c.UserID, day, stream)
 	var out strings.Builder
 	for {
 		delta, err := stream.Next()

@@ -24,6 +24,7 @@ type fakeAI struct {
 	status int      // 非 0 时直接回这个状态码
 	deltas []string // 流式回答的各段
 	cut    bool     // 不发结束标记就断开
+	usage  [2]int   // 回答结束时报的输入、输出 token；都是 0 就不报
 }
 
 func newFakeAI(t *testing.T) *fakeAI {
@@ -50,6 +51,11 @@ func newFakeAI(t *testing.T) *fakeAI {
 			w.(http.Flusher).Flush()
 		}
 		if !f.cut {
+			if f.usage != [2]int{} {
+				chunk, _ := json.Marshal(map[string]any{"choices": []any{},
+					"usage": map[string]any{"prompt_tokens": f.usage[0], "completion_tokens": f.usage[1]}})
+				io.WriteString(w, "data: "+string(chunk)+"\n\n")
+			}
 			io.WriteString(w, "data: [DONE]\n\n")
 		}
 	}))

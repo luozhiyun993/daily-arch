@@ -1,0 +1,5 @@
+// 复制成 Local.xcconfig 再改。Local.xcconfig 不进 git。
+//
+// 打包者自己的服务器，新装的 App 默认连它。只写主机名（可以带端口），不要写 https://：
+// xcconfig 里两个斜杠是注释的开头。公网地址一律走 https。
+DA_DEFAULT_SERVER = arch.example.com

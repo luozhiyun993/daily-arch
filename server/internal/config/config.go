@@ -18,9 +18,10 @@ type Limits struct {
 	SessionsPerMinute int // 每个 IP 每分钟换会话令牌的次数
 	LinkFailures      int // 每个 IP 10 分钟内允许输错关联码 / 恢复码的次数
 
-	QuotaBrief   int // 每用户每天新建的一卒
-	QuotaArticle int // 每用户每天新建的日读
-	QuotaScene   int // 每用户每天新建的实战项目
+	// 下面三项只对免费用户生效，付费用户没有每日配额
+	QuotaBrief   int // 每天新建的一卒
+	QuotaArticle int // 每天新建的日读
+	QuotaScene   int // 每天新建的实战项目
 
 	MaxTokensPerUser int
 	MaxPersonalItems int
@@ -41,6 +42,19 @@ type Limits struct {
 	AITranslatePerMinute int
 }
 
+// FreePlan 是免费用户受的限制。付费用户没有每日推送配额，可以用 AI（仍受 AIPerDay 这类防滥用上限约束）。
+type FreePlan struct {
+	PushPerDay int  // 每天新建的内容总数（一卒、日读、实战加在一起），<= 0 表示不限
+	AI         bool // 能不能提问、让 AI 改写
+	Translate  bool // 能不能用选中翻译
+}
+
+// 用户的两个等级。
+const (
+	TierFree = "free"
+	TierPaid = "paid"
+)
+
 // AI 是「划词提问」用的对话接口，OpenAI 兼容格式，默认接 DeepSeek。
 type AI struct {
 	BaseURL   string
@@ -48,6 +62,8 @@ type AI struct {
 	Model     string
 	Thinking  string // enabled / disabled 原样传给上游；omit 表示不带这个参数
 	MaxTokens int    // 一次回答的上限
+	// 让上游报每次回答用了多少 token（看板上的用量靠它）。个别兼容服务不认识这个参数时关掉。
+	ReportUsage bool
 }
 
 // Enabled 表示配了密钥，可以提问。
@@ -81,6 +97,9 @@ func DefaultLimits() Limits {
 	}
 }
 
+// DefaultFreePlan 是免费用户的初始限制：每天 20 条，不能用 AI。
+func DefaultFreePlan() FreePlan { return FreePlan{PushPerDay: 20} }
+
 // Quota 返回某类内容的每日配额，未知类型返回 0（不限）。
 func (l Limits) Quota(kind string) int {
 	switch kind {
@@ -98,7 +117,10 @@ func (l Limits) Quota(kind string) int {
 type Config struct {
 	DatabaseURL      string
 	Listen           string
-	RegistrationCode string // 为空时不允许新建用户
+	RegistrationCode string // 为空时不允许新建用户（除非 OpenRegistration）
+	OpenRegistration bool   // 不用注册口令也能新建用户
+	DefaultTier      string // 新用户的等级：free 或 paid
+	Free             FreePlan
 	TZ               string // 「哪一天」按这个时区算
 	Location         *time.Location
 	WritesEnabled    bool // 全局写入开关，关掉后所有推送接口返回 503
@@ -118,6 +140,8 @@ func Load() (Config, error) {
 		TZ:               envStr("DA_TIMEZONE", "Asia/Shanghai"),
 		TLSCertFile:      os.Getenv("DA_TLS_CERT"),
 		TLSKeyFile:       os.Getenv("DA_TLS_KEY"),
+		DefaultTier:      envStr("DA_DEFAULT_TIER", TierPaid),
+		Free:             DefaultFreePlan(),
 		Limits:           DefaultLimits(),
 		AI: AI{
 			BaseURL:  envStr("DA_AI_BASE_URL", "https://api.deepseek.com"),
@@ -141,6 +165,13 @@ func Load() (Config, error) {
 	var errs []error
 	c.WritesEnabled = envBool("DA_WRITES_ENABLED", true, &errs)
 	c.TrustProxy = envBool("DA_TRUST_PROXY", false, &errs)
+	c.OpenRegistration = envBool("DA_OPEN_REGISTRATION", false, &errs)
+	if c.DefaultTier != TierFree && c.DefaultTier != TierPaid {
+		errs = append(errs, fmt.Errorf("DA_DEFAULT_TIER: %q is not free or paid", c.DefaultTier))
+	}
+	c.Free.PushPerDay = envInt("DA_FREE_PUSH_PER_DAY", c.Free.PushPerDay, &errs)
+	c.Free.AI = envBool("DA_FREE_AI", c.Free.AI, &errs)
+	c.Free.Translate = envBool("DA_FREE_TRANSLATE", c.Free.Translate, &errs)
 	l := &c.Limits
 	l.IPRatePerMinute = envInt("DA_IP_RATE_PER_MIN", l.IPRatePerMinute, &errs)
 	l.RatePerMinute = envInt("DA_RATE_PER_MIN", l.RatePerMinute, &errs)
@@ -156,6 +187,7 @@ func Load() (Config, error) {
 	l.AITranslatePerDay = envInt("DA_AI_TRANSLATE_PER_DAY", l.AITranslatePerDay, &errs)
 	l.AITranslatePerMinute = envInt("DA_AI_TRANSLATE_PER_MIN", l.AITranslatePerMinute, &errs)
 	c.AI.MaxTokens = envInt("DA_AI_MAX_TOKENS", 1500, &errs)
+	c.AI.ReportUsage = envBool("DA_AI_REPORT_USAGE", true, &errs)
 	switch c.AI.Thinking {
 	case "enabled", "disabled", "omit":
 	default:

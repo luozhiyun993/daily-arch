@@ -2,14 +2,15 @@ import DailyArchKit
 import KokoroKit
 import SwiftUI
 
-// 「我的」：足迹、同步、设备、Agent 接入、设置、退出。
+// 「我的」：足迹、账户、同步、设备、Agent 接入、设置、退出。
 
 enum MeRoute: Hashable {
-    case footprints, devices, agent, askPresets
+    case footprints, account, devices, agent, askPresets
 
     @MainActor @ViewBuilder var destination: some View {
         switch self {
         case .footprints: FootprintsView()
+        case .account: AccountView()
         case .devices: DevicesView()
         case .agent: AgentView()
         case .askPresets: AskPresetsView()
@@ -46,6 +47,11 @@ struct MeView: View {
                     .buttonStyle(.plain)
 
                 VStack(spacing: 0) {
+                    // 分免费和付费的服务器上才有这一行；自己搭的、不分级的服务器不用提
+                    if let account = app.account, account.tiered {
+                        link("账户", account.plan.title, .account)
+                        line
+                    }
                     row("学习数据") {
                         Text(syncStatus)
                             .font(.system(size: 12))
@@ -720,7 +726,7 @@ struct DevicesView: View {
 
                 SourceLabel(text: "关联新设备")
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("在新设备上打开日拱，选「关联已有数据」，填服务器地址和下面的关联码。关联码 10 分钟内有效，只能用一次。")
+                    Text("在新设备上打开日拱，选「关联已有数据」，服务器用和这台一样的（\(app.credentials?.serverURL.host() ?? "见「我的」里的服务器")），再填下面的关联码。关联码 10 分钟内有效，只能用一次。")
                         .font(.system(size: 13))
                         .foregroundStyle(Palette.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -822,6 +828,97 @@ struct DevicesView: View {
         let platform = device.platform == "macos" ? "Mac" : "iPhone"
         guard let last = device.lastSeenAt else { return "\(platform) · 还没用过" }
         return "\(platform) · 最近使用 \(relativeText(last))"
+    }
+}
+
+// MARK: - 账户
+
+/// 这个用户在这台服务器上是免费还是付费账户、受哪些限制、怎么开通付费、以及可以换成自己的服务器。
+struct AccountView: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("账户").font(.serif(30))
+                if let account = app.account {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(account.plan.title)
+                                .font(.system(size: 17, weight: .semibold))
+                                .accessibilityIdentifier("账户等级")
+                            Spacer(minLength: 8)
+                            Text(app.credentials?.serverURL.host() ?? "")
+                                .font(.mono(12))
+                                .foregroundStyle(Palette.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        if account.limits.isEmpty {
+                            Text(account.aiConfigured
+                                 ? "没有每日推送上限，可以用 AI 提问、改写和选中翻译。"
+                                 : "没有每日推送上限。")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Palette.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text("在这台服务器上，免费账户：")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Palette.secondary)
+                            ForEach(account.limits, id: \.self) { line in
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text("·").font(.system(size: 13, weight: .bold))
+                                    Text(line)
+                                        .font(.system(size: 13))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .card()
+
+                    if account.plan.isFree {
+                        SourceLabel(text: "开通付费账户")
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("付费账户没有上面这些限制。开通由这台服务器的运营者办理：把下面的用户 ID 发给运营者，开通后马上生效，不用重新登录。")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Palette.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            SecretRow(value: account.userId, name: "用户 ID")
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .card()
+
+                        SourceLabel(text: "用自己的服务器")
+                        Text("服务端是开源的。自己部署一台，能推多少、能不能用 AI 都由你自己定。换过去要先退出这台设备，再在开始页点「换成自己的」填地址；这台服务器上的学习数据不会跟过去。")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        SourceLabel(text: "用户 ID")
+                        SecretRow(value: account.userId, name: "用户 ID")
+                    }
+                } else {
+                    HStack { Spacer(); ProgressView(); Spacer() }.padding(.top, 30)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 12)
+            .padding(.bottom, 24)
+            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Palette.ivory)
+        // 运营者刚开通的话，进来这一页就能看到
+        .task { await app.refreshAccount() }
+        .refreshable { await app.refreshAccount() }
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Palette.ivory, for: .navigationBar)
+        #endif
     }
 }
 
@@ -949,6 +1046,11 @@ struct AgentView: View {
                 if let quota {
                     SourceLabel(text: "今天的配额")
                     VStack(spacing: 0) {
+                        // 免费账户：各类内容加在一起的上限
+                        if let total = quota.total, total.limit != nil {
+                            quotaRow("今天一共（免费账户）", total)
+                            Rectangle().fill(Palette.hairline).frame(height: 1)
+                        }
                         ForEach(Array(["brief", "article", "scene"].enumerated()), id: \.offset) { index, kind in
                             if let item = quota.quota[kind] {
                                 if index > 0 { Rectangle().fill(Palette.hairline).frame(height: 1) }

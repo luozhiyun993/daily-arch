@@ -23,7 +23,9 @@ var (
 	ErrNotFound = errors.New("not found")
 	ErrLimit    = errors.New("limit reached")
 	ErrQuota    = errors.New("daily quota exceeded")
-	ErrStorage  = errors.New("storage limit reached")
+	// ErrQuotaTotal：各类内容加在一起的每日总数用完了（免费用户的上限）。
+	ErrQuotaTotal = errors.New("daily total quota exceeded")
+	ErrStorage    = errors.New("storage limit reached")
 )
 
 // migrateLock 是迁移用的 advisory lock 编号，防止多个进程同时迁移。

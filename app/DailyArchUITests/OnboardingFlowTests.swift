@@ -34,10 +34,13 @@ final class OnboardingFlowTests: XCTestCase {
         if let url = env["DA_URL"] { app.launchArguments += ["-lastServerURL", url] }
         app.launch()
 
-        // 引导页：口令输错有提示，输对了进入恢复码页
+        // 引导页：这个构建没有默认服务器，地址自己填。口令没填、输错都有提示，输对了进入恢复码页
         let codeField = app.textFields["注册口令"]
         XCTAssertTrue(codeField.waitForExistence(timeout: 15), "should start on the onboarding screen")
-        XCTAssertFalse(app.buttons["开始"].isEnabled, "the button stays disabled until a code is entered")
+        XCTAssertTrue(app.textFields["服务器地址"].exists, "without a default server the address is typed in")
+        XCTAssertFalse(app.buttons["换成自己的服务器"].exists)
+        app.buttons["开始"].tap() // 口令可以不填（服务器可能开放注册）；这台要口令，会说出来
+        XCTAssertTrue(element(containing: "这台服务器要填注册口令").waitForExistence(timeout: 10))
         codeField.tap()
         codeField.typeText("definitely-wrong")
         app.buttons["开始"].tap()
@@ -145,6 +148,123 @@ final class OnboardingFlowTests: XCTestCase {
         app.launchEnvironment["DA_RESET"] = nil
         app.launch()
         XCTAssertTrue(app.textFields["注册口令"].waitForExistence(timeout: 15))
+    }
+
+    /// 默认服务器和免费账户：打开就是默认服务器，不用填地址和口令；说明里写着免费账户的限制和「可以换成自己的」；
+    /// 进去之后提问和翻译说明是付费功能，「我的 › 账户」里有等级、限制和用户 ID；退出后回到默认服务器。
+    ///
+    /// 服务端要这样配：DA_OPEN_REGISTRATION=true、DA_DEFAULT_TIER=free，并且配了 AI（假上游就行，免费账户问不到它）。
+    /// 没设 DA_TIER_TEST=1 时跳过。
+    func testDefaultServerAndFreeAccount() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["DA_TIER_TEST"] == "1" else {
+            throw XCTSkip("DA_TIER_TEST is not set")
+        }
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchEnvironment["DA_RESET"] = "1"
+        app.launchEnvironment["DA_MUTE"] = "1"
+        passSilentClock()
+        // 开发构建的默认服务器只认这个环境变量（正式构建才用打包时写进去的那个）
+        app.launchEnvironment["DA_DEFAULT_SERVER"] = env["DA_URL"] ?? "http://127.0.0.1:8080"
+        // 上一轮测试可能留下了别的地址，这里要的是第一次打开的样子
+        app.launchArguments += ["-lastServerURL", ""]
+        app.launch()
+
+        // 第一次打开：默认服务器，没有地址栏，也不用口令
+        let start = app.buttons["开始"]
+        XCTAssertTrue(element(containing: "默认服务器").waitForExistence(timeout: 15))
+        XCTAssertTrue(element(containing: "每天最多推送 20 条内容").waitForExistence(timeout: 15), "the guide lists the limits")
+        XCTAssertTrue(element(containing: "不能用 AI：提问、改写和选中翻译").exists)
+        XCTAssertTrue(element(containing: "免费账户").exists)
+        XCTAssertTrue(element(containing: "服务器也可以换成你自己的").exists)
+        XCTAssertFalse(app.textFields["服务器地址"].exists)
+        XCTAssertFalse(app.textFields["注册口令"].exists)
+        XCTAssertTrue(start.isEnabled)
+        shot("tier-1-default-server")
+
+        // 换成自己的：出现地址栏和口令栏；再换回来
+        app.buttons["换成自己的服务器"].tap()
+        XCTAssertTrue(app.textFields["服务器地址"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["注册口令"].exists)
+        XCTAssertFalse(start.isEnabled, "an address is needed first")
+        XCTAssertTrue(element(containing: "由你的服务器决定").exists)
+        shot("tier-2-own-server")
+        app.buttons["用回默认服务器"].tap()
+        XCTAssertTrue(element(containing: "每天最多推送 20 条内容").waitForExistence(timeout: 10))
+
+        // 关联已有数据：只要一个码
+        app.buttons["关联已有数据"].tap()
+        XCTAssertTrue(app.textFields["关联码或恢复码"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["关联这台设备"].isEnabled)
+        shot("tier-3-link")
+        app.buttons["新建"].tap()
+
+        // 点一下就进去
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        start.tap()
+        XCTAssertTrue(app.staticTexts["保存你的恢复码"].waitForExistence(timeout: 10))
+        app.buttons["我已保存，继续"].tap()
+        XCTAssertTrue(app.staticTexts["每日"].waitForExistence(timeout: 10))
+
+        // 提问是付费账户的功能：卡片里直接说，不给输入框
+        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "URL shortener")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 20))
+        card.tap()
+        let paragraph = element(containing: "A URL shortener maps a long address")
+        XCTAssertTrue(paragraph.waitForExistence(timeout: 10))
+        paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.08)).tap()
+        let ask = app.buttons["提问"]
+        XCTAssertTrue(ask.waitForExistence(timeout: 10))
+        ask.tap()
+        let locked = app.descendants(matching: .any)["ask-locked"]
+        XCTAssertTrue(locked.waitForExistence(timeout: 5), "free accounts see why they cannot ask")
+        XCTAssertTrue(locked.label.contains("付费账户的功能"), locked.label)
+        XCTAssertFalse(app.buttons["它在这里是什么意思？"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["ask-mode"].exists)
+        shot("tier-4-ask-locked")
+        app.buttons["不问了"].tap()
+
+        // 选一句：没有译文，有一行说明
+        paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.08)).press(forDuration: 0.8)
+        XCTAssertTrue(app.buttons["复制"].waitForExistence(timeout: 10), "long press selects the sentence")
+        XCTAssertTrue(app.descendants(matching: .any)["popover-translation-locked"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.descendants(matching: .any)["popover-translation"].exists)
+        shot("tier-5-translation-locked")
+        element(containing: "keeps its keys unique").tap()
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // 我的 › 账户
+        app.buttons["我的"].tap()
+        let row = app.buttons["账户"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.label.contains("免费账户"), row.label)
+        shot("tier-6-me")
+        row.tap()
+        XCTAssertTrue(app.staticTexts["账户等级"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["账户等级"].label, "免费账户")
+        XCTAssertTrue(element(containing: "每天最多推送 20 条内容").exists)
+        XCTAssertTrue(element(containing: "把下面的用户 ID 发给运营者").exists)
+        let userID = app.staticTexts["用户 ID"]
+        XCTAssertTrue(userID.exists)
+        XCTAssertEqual(userID.label.count, 36, "a user id is a UUID: \(userID.label)")
+        XCTAssertTrue(app.buttons["复制用户 ID"].exists)
+        shot("tier-7-account")
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // Agent 接入：配额里多一行「今天一共」
+        app.buttons["Agent 接入"].tap()
+        XCTAssertTrue(element(containing: "今天一共（免费账户）").waitForExistence(timeout: 10))
+        XCTAssertTrue(element(containing: "0 / 20").exists)
+        shot("tier-8-quota")
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // 退出后回到默认服务器，而不是让人填地址
+        app.swipeUp()
+        app.buttons["退出这台设备"].tap()
+        app.buttons["退出并清除本机数据"].tap()
+        XCTAssertTrue(element(containing: "每天最多推送 20 条内容").waitForExistence(timeout: 15))
+        XCTAssertFalse(app.textFields["服务器地址"].exists)
     }
 
     /// 实战、复盘、我的：学一节、复习、手动添加、足迹、设备、Agent 接入。

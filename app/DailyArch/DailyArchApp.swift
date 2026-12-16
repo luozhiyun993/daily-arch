@@ -102,6 +102,8 @@ final class AppModel {
     private(set) var translator: Translator?
     /// 设备、令牌这些账号相关的接口直接用它调。
     private(set) var client: APIClient?
+    /// 这个用户在服务器上是免费还是付费账户、能做什么。还没问到，或者服务端是没有分级的旧版本时是 nil。
+    private(set) var account: Account?
     let speaker = Speaker()
     /// 新建用户后要给用户看一次的恢复码。看完置空。
     var recoveryCodeToShow: String?
@@ -152,6 +154,7 @@ final class AppModel {
         let client = APIClient(credentials: credentials)
         self.client = client
         self.credentials = credentials
+        self.account = nil
         self.store = ContentStore(client: client, cache: .standard(userID: credentials.userID))
         let learningStore = LearningStore(fileURL: LearningStore.fileURL(userID: credentials.userID))
         let learning = LearningModel(store: learningStore, remote: client) { [weak self] in
@@ -182,6 +185,27 @@ final class AppModel {
         Task {
             await learning.refresh()
             await learning.syncNow()
+        }
+        Task { await refreshAccount() }
+    }
+
+    /// 问服务器这个用户现在是哪一级。等级是运营者在服务器上改的，所以回到前台、定时查新内容时都顺便问一次。
+    func refreshAccount() async {
+        guard let client else { return }
+        do {
+            let fresh = try await client.account()
+            guard self.client === client else { return } // 等的时候退出了，或者换了服务器
+            if fresh?.plan != account?.plan {
+                Log.app.notice("account: \(fresh?.plan.tier ?? "no tiers on this server", privacy: .public)")
+            }
+            account = fresh
+            translator?.locked = fresh?.translateLocked ?? false
+        } catch APIError.signedOut {
+            // 等的时候已经退出、又登了别的账户：这个 401 是旧账户的，不能把新账户登出去
+            guard self.client === client else { return }
+            signOut(revoke: false)
+        } catch {
+            // 没网之类的：留着上次问到的
         }
     }
 
@@ -228,6 +252,7 @@ final class AppModel {
         self.translator = nil
         self.learningStore = nil
         self.credentials = nil
+        self.account = nil
         self.recoveryCodeToShow = nil
     }
 
@@ -282,11 +307,14 @@ final class AppModel {
             Log.app.info("content check: \(found) new")
             if found > 0 { arrivals += 1 }
         } catch APIError.signedOut {
+            // 同上：只有还是这个账户时才登出
+            guard self.client === client else { return }
             signOut(revoke: false)
         } catch {
             // 没网之类的，下次再问
             Log.app.info("content check failed: \(String(describing: error), privacy: .public)")
         }
+        await refreshAccount()
         // 没网时也走一遍：已经下载过的内容照样可以提前合成
         await prepareSpeech()
     }
@@ -318,6 +346,20 @@ final class AppModel {
         }
     }
     #endif
+}
+
+/// 打包时写进来的默认服务器（Config/Base.xcconfig 里的 DA_DEFAULT_SERVER）。有它时，引导页不用填地址。
+///
+/// 开发构建不认包里写的那个，只认环境变量 DA_DEFAULT_SERVER：界面测试是从引导页开始新建用户的，
+/// 不能一不小心建到线上的服务器上去。
+enum DefaultServer {
+    static let url: URL? = {
+        #if DEBUG
+        ServerAddress.preset(ProcessInfo.processInfo.environment["DA_DEFAULT_SERVER"])
+        #else
+        ServerAddress.preset(Bundle.main.object(forInfoDictionaryKey: "DADefaultServer") as? String)
+        #endif
+    }()
 }
 
 enum DeviceInfo {

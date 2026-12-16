@@ -49,7 +49,7 @@ func toDeviceOut(d store.Device, currentID string) deviceOut {
 	return deviceOut{d.ID, d.Name, d.Platform, d.CreatedAt, d.LastSeenAt, d.ID == currentID}
 }
 
-// createUser：第一台设备新建用户。必须带服务端配置的注册口令。
+// createUser：第一台设备新建用户。服务端开放注册时不用口令，否则必须带服务端配置的注册口令。
 func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 	if ok, retry := s.registerRL.Allow(s.clientIP(r)); !ok {
 		tooMany(w, retry, "rate_limited", "too many registration attempts")
@@ -62,21 +62,23 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 	if !s.readJSON(w, r, &in) {
 		return
 	}
-	if s.cfg.RegistrationCode == "" {
+	switch s.registration() {
+	case "closed":
 		writeError(w, http.StatusForbidden, "registration_closed", "this server does not accept new users")
 		return
-	}
-	// 先哈希再比较，耗时与口令长度和内容无关。
-	if subtle.ConstantTimeCompare(secret.Hash(in.RegistrationCode), secret.Hash(s.cfg.RegistrationCode)) != 1 {
-		writeError(w, http.StatusForbidden, "invalid_registration_code", "registration code is wrong")
-		return
+	case "code":
+		// 先哈希再比较，耗时与口令长度和内容无关。
+		if subtle.ConstantTimeCompare(secret.Hash(in.RegistrationCode), secret.Hash(s.cfg.RegistrationCode)) != 1 {
+			writeError(w, http.StatusForbidden, "invalid_registration_code", "registration code is wrong")
+			return
+		}
 	}
 	if issues := in.Device.validate("device."); issues != nil {
 		writeError(w, http.StatusBadRequest, "validation_failed", "request body is invalid", issues...)
 		return
 	}
 	credential, recovery := secret.NewDeviceCredential(), secret.NewRecoveryCode()
-	dev, err := s.st.CreateUserWithDevice(r.Context(), secret.Hash(recovery),
+	dev, err := s.st.CreateUserWithDevice(r.Context(), secret.Hash(recovery), s.cfg.DefaultTier,
 		in.Device.Name, in.Device.Platform, secret.Hash(credential))
 	if err != nil {
 		s.fail(w, r, err)
@@ -87,6 +89,7 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		"device":            toDeviceOut(dev, dev.ID),
 		"device_credential": credential,
 		"recovery_code":     recovery,
+		"plan":              s.plan(s.cfg.DefaultTier),
 	})
 }
 

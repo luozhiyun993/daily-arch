@@ -34,7 +34,8 @@ type ScenePush struct {
 	TokenID string
 
 	// 只在新建时检查，<= 0 表示不限。
-	DailyQuota int
+	DailyQuota int // 今天能新建多少个实战项目
+	DailyTotal int // 各类内容加在一起今天能新建多少
 	DayStart   time.Time
 }
 
@@ -55,16 +56,9 @@ func (s *Store) PushScene(ctx context.Context, p ScenePush) (id string, created 
 	}
 	created = err != nil || deleted
 
-	if created && p.DailyQuota > 0 {
-		var n int
-		if err := tx.QueryRow(ctx,
-			`select count(*) from push_logs
-			 where user_id = $1 and kind = 'scene' and status = 'created' and created_at >= $2`,
-			p.OwnerUserID, p.DayStart).Scan(&n); err != nil {
+	if created {
+		if err := checkDailyQuota(ctx, tx, p.OwnerUserID, "scene", p.DayStart, p.DailyQuota, p.DailyTotal); err != nil {
 			return "", false, err
-		}
-		if n >= p.DailyQuota {
-			return "", false, ErrQuota
 		}
 	}
 

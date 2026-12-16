@@ -536,6 +536,8 @@ private struct WordPopover: View {
         case loading
         case done(String)
         case failed(String)
+        /// 翻译是付费账户的功能
+        case locked
     }
 
     @State private var translation = Translation.none
@@ -577,6 +579,8 @@ private struct WordPopover: View {
                 target.text, context: translationContext, title: target.origin.title))
         } catch Translator.Failure.message(let message) {
             translation = .failed(message)
+        } catch Translator.Failure.locked {
+            translation = .locked
         } catch {
             // 这台服务器没有翻译，或者浮窗已经收起：不显示任何东西
             translation = .none
@@ -736,6 +740,11 @@ private struct WordPopover: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(Palette.ink)
             }
+        } else if translation == .locked {
+            Text("翻译是付费账户的功能")
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.secondary)
+                .accessibilityIdentifier("popover-translation-locked")
         }
         HStack(spacing: 8) {
             let saved = learning.snapshot.isSaved(.sentence, target.text)

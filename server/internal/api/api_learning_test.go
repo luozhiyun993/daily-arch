@@ -406,7 +406,10 @@ func TestScenes(t *testing.T) {
 }
 
 func TestSceneValidation(t *testing.T) {
-	e := newEnv(t, func(c *config.Config) { c.Limits.QuotaScene = 2 })
+	e := newEnv(t, func(c *config.Config) {
+		c.DefaultTier = config.TierFree // 每类内容的每日配额只对免费用户生效
+		c.Limits.QuotaScene = 2
+	})
 	a := e.register("phone")
 	token := e.agentToken(a.session)
 

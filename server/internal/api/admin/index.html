@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>日拱 · 看板</title>
+<link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body>
+<noscript><p class="plain">这个页面需要 JavaScript。</p></noscript>
+
+<main id="login" class="login" hidden>
+  <form id="login-form" class="card login-card" autocomplete="off">
+    <h1>日拱 · 看板</h1>
+    <p class="muted">填管理员令牌。令牌是在服务器上用 <code>dailyarch admin-token</code> 建的，以 <code>da_</code> 开头。</p>
+    <label for="token">管理员令牌</label>
+    <input id="token" type="password" spellcheck="false" autocapitalize="off" autocomplete="off" required>
+    <p id="login-error" class="error" role="alert" hidden></p>
+    <button id="login-submit" type="submit" class="primary">进入</button>
+    <p class="muted small">令牌只存在这个标签页里，关掉标签页就没了。</p>
+  </form>
+</main>
+
+<div id="app" hidden>
+  <header class="top">
+    <div>
+      <h1>日拱 · 看板</h1>
+      <p id="server-line" class="muted"></p>
+    </div>
+    <div class="top-actions">
+      <span id="updated" class="muted small"></span>
+      <button id="refresh" type="button">刷新</button>
+      <button id="signout" type="button">退出</button>
+    </div>
+  </header>
+
+  <p id="banner" class="error banner" role="alert" hidden></p>
+
+  <section aria-labelledby="h-today">
+    <h2 id="h-today">今天 <span id="today-date" class="muted"></span></h2>
+    <div id="tiles" class="tiles"></div>
+  </section>
+
+  <section aria-labelledby="h-trend">
+    <div class="section-head">
+      <h2 id="h-trend">最近 30 天</h2>
+      <button id="table-toggle" type="button" aria-expanded="false" aria-controls="daily-table">看表格</button>
+    </div>
+    <div id="charts" class="charts"></div>
+    <div id="daily-table" class="card table-wrap" hidden></div>
+  </section>
+
+  <section aria-labelledby="h-users">
+    <h2 id="h-users">用户</h2>
+    <div class="filters">
+      <div class="seg" role="group" aria-label="用量算多少天" id="range">
+        <button type="button" data-days="1" aria-pressed="true">今天</button>
+        <button type="button" data-days="7" aria-pressed="false">最近 7 天</button>
+        <button type="button" data-days="30" aria-pressed="false">最近 30 天</button>
+      </div>
+      <div class="seg" role="group" aria-label="账户等级" id="tier-filter">
+        <button type="button" data-tier="" aria-pressed="true">全部</button>
+        <button type="button" data-tier="free" aria-pressed="false">免费</button>
+        <button type="button" data-tier="paid" aria-pressed="false">付费</button>
+      </div>
+      <input id="search" type="search" placeholder="搜用户 ID、备注、设备名" aria-label="搜用户">
+      <span id="user-count" class="muted small"></span>
+    </div>
+    <div id="users" class="card table-wrap"></div>
+  </section>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<script src="/admin/admin.js"></script>
+</body>
+</html>

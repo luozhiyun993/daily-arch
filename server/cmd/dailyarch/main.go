@@ -5,6 +5,8 @@
 //	dailyarch admin-token -name NAME     创建管理员令牌，用来推广播内容
 //	dailyarch revoke-token TOKEN_ID      吊销任意令牌
 //	dailyarch disable-user USER_ID       禁用用户（加 -undo 恢复）
+//	dailyarch users                      列出用户和他们的等级
+//	dailyarch set-tier USER_ID TIER      把用户设成免费（free）或付费（paid）
 package main
 
 import (
@@ -41,9 +43,9 @@ func main() {
 
 func run(cmd string, args []string) error {
 	switch cmd {
-	case "serve", "migrate", "admin-token", "revoke-token", "disable-user", "import-dict":
+	case "serve", "migrate", "admin-token", "revoke-token", "disable-user", "import-dict", "users", "set-tier":
 	case "help", "-h", "--help":
-		fmt.Println("usage: dailyarch [serve | migrate | admin-token -name NAME | revoke-token TOKEN_ID | disable-user [-undo] USER_ID | import-dict FILE]")
+		fmt.Println("usage: dailyarch [serve | migrate | admin-token -name NAME | revoke-token TOKEN_ID | disable-user [-undo] USER_ID | users | set-tier USER_ID free|paid | import-dict FILE]")
 		return nil
 	default:
 		return fmt.Errorf("unknown command %q, try: dailyarch help", cmd)
@@ -100,6 +102,34 @@ func run(cmd string, args []string) error {
 		}
 		fmt.Println("token revoked")
 		return nil
+	case "users":
+		users, err := st.AdminListUsers(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%-36s  %-4s  %-10s  %-16s  %s\n", "USER_ID", "TIER", "CREATED", "LAST ACTIVE", "DEVICES")
+		for _, u := range users {
+			last := "-"
+			if u.LastActiveAt != nil {
+				last = u.LastActiveAt.In(cfg.Location).Format("2006-01-02 15:04")
+			}
+			note := ""
+			if u.Disabled {
+				note = "  (disabled)"
+			}
+			fmt.Printf("%-36s  %-4s  %-10s  %-16s  %d%s\n", u.ID, u.Tier,
+				u.CreatedAt.In(cfg.Location).Format(time.DateOnly), last, u.Devices, note)
+		}
+		return nil
+	case "set-tier":
+		if len(args) != 2 || (args[1] != config.TierFree && args[1] != config.TierPaid) {
+			return errors.New("usage: dailyarch set-tier USER_ID free|paid")
+		}
+		if err := st.AdminSetUserTier(ctx, args[0], args[1]); err != nil {
+			return err
+		}
+		fmt.Printf("user %s is now %s\n", args[0], args[1])
+		return nil
 	case "disable-user":
 		fs := flag.NewFlagSet("disable-user", flag.ContinueOnError)
 		undo := fs.Bool("undo", false, "re-enable the user")
@@ -145,7 +175,12 @@ func adminToken(ctx context.Context, st *store.Store, args []string) error {
 
 func serve(ctx context.Context, cfg config.Config, st *store.Store) error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if cfg.RegistrationCode == "" {
+	switch {
+	case cfg.OpenRegistration && cfg.DefaultTier == config.TierPaid:
+		log.Warn("registration is open and new users are PAID accounts: anyone can sign up and use AI at your cost; set DA_DEFAULT_TIER=free unless this is intended")
+	case cfg.OpenRegistration:
+		log.Info("registration is open: anyone can create a user", "default_tier", cfg.DefaultTier)
+	case cfg.RegistrationCode == "":
 		log.Warn("DA_REGISTRATION_CODE is empty: new users cannot register")
 	}
 	srv := &http.Server{

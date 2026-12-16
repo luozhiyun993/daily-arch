@@ -43,6 +43,8 @@ public enum APIError: Error, Equatable, Sendable {
         "ai_busy": "AI 服务正忙，过一会儿再试。",
         "ai_unavailable": "服务器暂时连不上 AI 服务。",
         "ai_interrupted": "回答中断了。",
+        "upgrade_required": "这是付费账户的功能。在「我的 › 账户」里可以看到怎么开通。",
+        "quota_exceeded": "今天的推送配额用完了，明天再推。",
     ]
 }
 
@@ -195,7 +197,19 @@ public enum Onboarding {
         let recoveryCode: String?
     }
 
+    /// 问服务器怎么收新用户、新账户有什么限制。还没有这个接口的旧服务端返回 nil（那种服务器一定要注册口令，也不分级）。
+    public static func serverInfo(
+        server: URL, transport: HTTPTransport = URLSession.shared
+    ) async throws -> ServerInfo? {
+        do {
+            return try HTTP.decode(ServerInfo.self, try await HTTP.request("GET", server, "v1/server", transport: transport))
+        } catch APIError.server(let status, _, _) where status == 404 {
+            return nil
+        }
+    }
+
     /// 新建用户。返回这台设备的凭证和恢复码；恢复码只有这一次机会看到。
+    /// 服务器开放注册时口令可以是空的。
     public static func register(
         server: URL, registrationCode: String, deviceName: String, platform: String,
         transport: HTTPTransport = URLSession.shared
@@ -326,6 +340,17 @@ public actor APIClient {
 
     public func sceneData(id: String) async throws -> Data {
         try await authorized("GET", "v1/scenes/\(id)")
+    }
+
+    // MARK: 账户
+
+    /// 这个用户是哪一级、能做什么。还没有这个接口的旧服务端返回 nil。
+    public func account() async throws -> Account? {
+        do {
+            return try HTTP.decode(Account.self, try await authorized("GET", "v1/account"))
+        } catch APIError.server(let status, _, _) where status == 404 {
+            return nil
+        }
     }
 
     // MARK: 设备
@@ -613,6 +638,8 @@ public struct PushQuota: Codable, Hashable, Sendable {
 
     public let date: String
     public let quota: [String: Item]
+    /// 各类内容加在一起今天能新建多少：免费账户有上限。旧服务端没有这一项。
+    public let total: Item?
     public let storage: Item
 }
 

@@ -10,6 +10,8 @@ final class Translator {
     enum Failure: Error {
         /// 这台服务器没有翻译：版本太旧，或者没有配 AI。这种情况浮窗里什么都不显示。
         case unavailable
+        /// 翻译是付费账户的功能，这个用户是免费账户。浮窗里显示一行说明。
+        case locked
         case message(String)
     }
 
@@ -25,6 +27,8 @@ final class Translator {
     private var index: [String: String] = [:]
     /// 确认过这台服务器不支持之后，这次运行期间不再问。
     private var unavailable = false
+    /// 这个用户的等级不能用翻译。`AppModel` 每次问到账户信息都会更新它，开通之后马上能用。
+    var locked = false
     private static let capacity = 1500
     /// 这个用户的翻译存在哪：相对 `LocalCaches.root` 的路径。「清除缓存」时要绕开它。
     static func path(userID: String) -> String { "\(userID)/translations.json" }
@@ -48,6 +52,7 @@ final class Translator {
         let key = Self.key(text, context)
         if let known = index[key] { return known }
         if unavailable { throw Failure.unavailable }
+        if locked { throw Failure.locked }
         let started = Date()
         do {
             let zh = try await client.translate(text, context: context, title: title)
@@ -63,6 +68,10 @@ final class Translator {
                 unavailable = true
                 Log.ask.notice("this server does not translate (\(status) \(code, privacy: .public))")
                 throw Failure.unavailable
+            }
+            if code == "upgrade_required" {
+                locked = true
+                throw Failure.locked
             }
             Log.ask.error("translation failed: \(status) \(code, privacy: .public)")
             throw Failure.message(Self.explain(code: code, fallback: message))
