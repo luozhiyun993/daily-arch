@@ -133,6 +133,24 @@ final class ClientTests: XCTestCase {
         XCTAssertEqual(transport.requests[3].value(forHTTPHeaderField: "Authorization"), "Bearer dasess_2")
     }
 
+    /// 账户被运营者停用时服务器回 403 account_disabled，不是 401：这不算「设备被移除」，
+    /// App 不能因此退出登录、清掉本机的数据；恢复之后要照常能用。
+    func testDisabledAccountIsNotSignedOut() async {
+        let disabled = StubTransport.Reply(status: 403, body: #"{"error":{"code":"account_disabled","message":"disabled"}}"#)
+        // 换会话时就被拒；有会话、请求被拒
+        for replies in [[disabled], [sessionOK, disabled]] {
+            let client = APIClient(credentials: credentials, transport: StubTransport(replies))
+            do {
+                _ = try await client.dailyData(day: nil)
+                XCTFail("expected an error")
+            } catch {
+                XCTAssertNotEqual(error as? APIError, .signedOut)
+                XCTAssertEqual(error as? APIError, .server(status: 403, code: "account_disabled", message: "disabled"))
+                XCTAssertEqual((error as? APIError)?.message.contains("停用"), true)
+            }
+        }
+    }
+
     func testRemovedDeviceIsSignedOut() async {
         let rejected = StubTransport.Reply(status: 401, body: #"{"error":{"code":"invalid_credential","message":"removed"}}"#)
         let client = APIClient(credentials: credentials, transport: StubTransport([rejected]))

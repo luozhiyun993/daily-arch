@@ -12,7 +12,10 @@ import (
 	"dailyarch/internal/store"
 )
 
-// 看板：运营者自己看的页面，地址是 /admin。看每天的推送、AI 调用和 token 用量，看每个用户的用量，改用户的等级和备注。
+// 后台：运营者自己用的页面，地址是 /admin。三块：
+//   - 概览：每天的推送、AI 调用和 token 用量（这个文件）
+//   - 用户：每个人的用量，改等级和备注，停用、删除，看一个人的设备和令牌（这个文件和 admin_users.go）
+//   - 模型：换 AI 的接口地址、密钥、模型名（admin_ai.go）
 //
 // 页面是几个静态文件，谁都能打开，里面没有数据；数据接口（/v1/admin/…）要管理员令牌，
 // 就是 dailyarch admin-token 建的那种。页面把令牌存在浏览器这一个标签页里，关掉就没了。
@@ -24,6 +27,8 @@ const (
 	adminTrendDays = 30   // 趋势图画多少天
 	adminMaxUsers  = 2000 // 用户表最多列多少人
 	adminMaxNote   = 200  // 备注的长度
+	// 一个管理员令牌每分钟能调多少次后台接口。每个地址每分钟的总请求数（DA_IP_RATE_PER_MIN）照样管着。
+	adminRatePerMinute = 240
 )
 
 var adminTypes = map[string]string{
@@ -60,8 +65,24 @@ func (s *Server) adminPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // admin 要求请求带管理员令牌。
+//
+// 限流和推送接口分开算：后台是人在页面上点的，点一下要连带刷新好几个接口，
+// 按 Agent 推送的额度（默认每分钟 30 次）算的话连着操作几下就被自己限住了。
 func (s *Server) admin(h func(w http.ResponseWriter, r *http.Request)) http.Handler {
-	return s.agent(func(w http.ResponseWriter, r *http.Request, t store.APIToken) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t, ok := s.tokenAuth(w, r)
+		if !ok {
+			return
+		}
+		// 先限流再看角色：普通用户的令牌打到这里照旧按推送的额度算，不能白白打个不停
+		limiter := s.tokenRL
+		if t.Role == "admin" {
+			limiter = s.adminRL
+		}
+		if ok, retry := limiter.Allow(t.ID); !ok {
+			tooMany(w, retry, "rate_limited", "too many requests for this token")
+			return
+		}
 		if t.Role != "admin" {
 			writeError(w, http.StatusForbidden, "forbidden", "an admin token is required")
 			return
@@ -117,12 +138,12 @@ func (s *Server) adminOverview(w http.ResponseWriter, r *http.Request) {
 			"registration":  s.registration(),
 			"default_tier":  s.cfg.DefaultTier,
 			"free_plan":     s.plan(config.TierFree),
-			"ai_configured": s.ai != nil,
+			"ai_configured": s.llm() != nil,
 		},
 		"daily": daily,
 	}
-	if s.ai != nil {
-		out["server"].(map[string]any)["ai_model"] = s.ai.Model()
+	if ai := s.llm(); ai != nil {
+		out["server"].(map[string]any)["ai_model"] = ai.Model()
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -198,22 +219,23 @@ func (s *Server) adminUsers(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// adminUpdateUser 处理 PATCH /v1/admin/users/{id}：改等级（tier）和备注（note），给哪个改哪个。
+// adminUpdateUser 处理 PATCH /v1/admin/users/{id}：改等级（tier）、备注（note）、停用或恢复（disabled），给哪个改哪个。
 func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
 		return
 	}
 	var in struct {
-		Tier *string `json:"tier"`
-		Note *string `json:"note"`
+		Tier     *string `json:"tier"`
+		Note     *string `json:"note"`
+		Disabled *bool   `json:"disabled"`
 	}
 	if !s.readJSON(w, r, &in) {
 		return
 	}
 	var issues []Issue
-	if in.Tier == nil && in.Note == nil {
-		issues = append(issues, Issue{"", "required: provide tier or note"})
+	if in.Tier == nil && in.Note == nil && in.Disabled == nil {
+		issues = append(issues, Issue{"", "required: provide tier, note or disabled"})
 	}
 	if in.Tier != nil && *in.Tier != config.TierFree && *in.Tier != config.TierPaid {
 		issues = append(issues, Issue{"tier", "invalid: use free or paid"})
@@ -246,8 +268,20 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if in.Tier != nil {
 		s.log.Info("admin set tier", "user", id, "tier", *in.Tier)
 	}
+	if in.Disabled != nil {
+		// 前面两步没报「没有这个用户」，或者这是唯一的一步：用户在不在由下面取用户那一步说
+		if _, err := s.st.AdminSetUsersDisabled(r.Context(), []string{id}, *in.Disabled); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		s.log.Info("admin set disabled", "user", id, "disabled", *in.Disabled)
+	}
 	_, dayStart := s.today()
 	u, err := s.st.AdminUser(r.Context(), id, dayStart, dayStart.Format(time.DateOnly))
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "no such user")
+		return
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return

@@ -63,7 +63,7 @@ func (s *Server) serverInfo(w http.ResponseWriter, r *http.Request) {
 		"registration":  s.registration(),
 		"default_tier":  s.cfg.DefaultTier,
 		"plan":          s.plan(s.cfg.DefaultTier), // 新用户得到的
-		"ai_configured": s.ai != nil,
+		"ai_configured": s.llm() != nil,
 	})
 }
 
@@ -73,6 +73,6 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, c clientAuth) {
 		"user_id":       c.UserID,
 		"plan":          s.plan(c.Tier),
 		"default_tier":  s.cfg.DefaultTier,
-		"ai_configured": s.ai != nil,
+		"ai_configured": s.llm() != nil,
 	})
 }

@@ -21,6 +21,8 @@ var migrations embed.FS
 // 各方法返回的业务错误。
 var (
 	ErrNotFound = errors.New("not found")
+	// ErrDisabled：凭证是对的，但这个用户被运营者停用了。
+	ErrDisabled = errors.New("user is disabled")
 	ErrLimit    = errors.New("limit reached")
 	ErrQuota    = errors.New("daily quota exceeded")
 	// ErrQuotaTotal：各类内容加在一起的每日总数用完了（免费用户的上限）。

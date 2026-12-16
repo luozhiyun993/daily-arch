@@ -25,7 +25,8 @@ final class Translator {
     private let onSignedOut: () -> Void
     private var entries: [Entry] = []
     private var index: [String: String] = [:]
-    /// 确认过这台服务器不支持之后，这次运行期间不再问。
+    /// 确认过这台服务器不翻译之后先不再问。服务器的 AI 是运营者随时能开关的，
+    /// 所以 `AppModel` 问到「AI 开着」时会调 `serverHasAI()` 把它放开。
     private var unavailable = false
     /// 这个用户的等级不能用翻译。`AppModel` 每次问到账户信息都会更新它，开通之后马上能用。
     var locked = false
@@ -44,6 +45,9 @@ final class Translator {
     }
 
     private static func key(_ text: String, _ context: String?) -> String { text + "\n" + (context ?? "") }
+
+    /// 服务器说它的 AI 现在开着：之前记下的「这台服务器不翻译」作废，下次选中再问一次。
+    func serverHasAI() { unavailable = false }
 
     /// 已经翻译过的，不用等。
     func cached(_ text: String, context: String?) -> String? { index[Self.key(text, context)] }

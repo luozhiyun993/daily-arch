@@ -163,6 +163,10 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid_credential", "device credential is invalid or the device was removed")
 		return
 	}
+	if errors.Is(err, store.ErrDisabled) {
+		accountDisabled(w)
+		return
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return

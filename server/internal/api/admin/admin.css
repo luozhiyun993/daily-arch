@@ -1,4 +1,4 @@
-/* 看板的样式。颜色都是变量：浅色在 :root，深色在下面的媒体查询里各选了一套，不是自动反色。 */
+/* 后台的样式。颜色都是变量：浅色在 :root，深色在下面的媒体查询里各选了一套，不是自动反色。 */
 :root {
   color-scheme: light;
   --page: #f9f9f9;
@@ -61,7 +61,7 @@ code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
 .plain { padding: 24px; }
 .error { color: var(--danger); }
 
-button, input {
+button, input, select {
   font: inherit;
   color: inherit;
 }
@@ -77,13 +77,17 @@ button:disabled { opacity: 0.5; cursor: default; }
 button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
 button.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-input[type="password"], input[type="search"], input[type="text"] {
+button.danger { color: var(--danger); border-color: currentColor; }
+button.danger.solid { background: var(--danger); color: var(--surface); border-color: transparent; font-weight: 600; }
+button.danger.solid:hover:not(:disabled) { background: var(--danger); filter: brightness(1.1); }
+input[type="password"], input[type="search"], input[type="text"], input[type="number"], select {
   background: var(--surface);
   border: 1px solid var(--axis);
   border-radius: 6px;
   padding: 6px 10px;
   min-width: 0;
 }
+input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); flex: none; }
 
 .card {
   background: var(--surface);
@@ -106,6 +110,19 @@ section { margin-top: 28px; }
 .section-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .section-head h2 { margin: 0; }
 .stale { opacity: 0.55; }
+
+/* 概览 / 用户 / 模型 */
+.tabs { display: flex; gap: 4px; margin-top: 16px; border-bottom: 1px solid var(--grid); }
+.tabs a {
+  padding: 8px 14px;
+  color: var(--ink-2);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  border-radius: 6px 6px 0 0;
+}
+.tabs a:hover { color: var(--ink); background: var(--wash); }
+.tabs a[aria-current="page"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent); }
 
 /* 今天的几个数 */
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
@@ -180,6 +197,12 @@ th[aria-sort="descending"] button::after { content: " ↓"; }
 /* 筛选的一行 */
 .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
 .filters input[type="search"] { flex: 1 1 220px; max-width: 320px; }
+
+/* 选中了用户之后出来的一行 */
+.bulk { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; margin-bottom: 10px; border-color: var(--accent); }
+.bulk strong { margin-right: 4px; }
+.pick { width: 1%; padding-right: 0; }
+tr.picked td { background: var(--wash); }
 .seg { display: inline-flex; border: 1px solid var(--axis); border-radius: 6px; overflow: hidden; background: var(--surface); }
 .seg button { border: 0; border-radius: 0; background: transparent; padding: 5px 12px; white-space: nowrap; }
 .seg button + button { border-left: 1px solid var(--axis); }
@@ -206,12 +229,47 @@ th[aria-sort="descending"] button::after { content: " ↓"; }
 .user-devices { color: var(--ink-2); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
 .badge { display: inline-block; border: 1px solid currentColor; border-radius: 4px; padding: 0 5px; font-size: 11px; color: var(--danger); }
 .tier-cell .seg button { padding: 3px 10px; }
+tr.off .note-text, tr.off .user-id code { text-decoration: line-through; text-decoration-color: var(--ink-2); }
+
+/* 模型的表单 */
+.form { padding: 18px 20px; display: grid; gap: 6px; max-width: 640px; }
+.form > label { font-weight: 600; margin-top: 10px; }
+.form > label.check { display: flex; align-items: center; gap: 8px; }
+.form input[type="text"], .form input[type="password"], .form select { width: 100%; }
+.form input[type="number"] { width: 140px; }
+.hint { color: var(--ink-2); font-size: 12px; }
+.hint.warn { color: var(--danger); }
+.form-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 14px; }
+.form-actions.end { justify-content: flex-end; }
+#ai-result { min-height: 21px; overflow-wrap: anywhere; }
+#ai-result.ok { color: var(--good); }
+#ai-result.bad { color: var(--danger); }
+
+/* 弹出来的两个框：用户详情，和动手之前的确认 */
+.dialog { color: var(--ink); padding: 20px; width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow-y: auto; }
+.dialog.wide { width: min(860px, calc(100vw - 32px)); }
+.dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+.dialog h2 { margin: 0; }
+.dialog h3 { font-size: 13px; margin: 18px 0 6px; font-weight: 600; }
+.dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+#confirm-text { margin-top: 10px; white-space: pre-line; overflow-wrap: anywhere; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 16px; margin: 0; }
+.facts dt { color: var(--ink-2); font-size: 12px; }
+.facts dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.detail-id { color: var(--ink-2); margin-bottom: 12px; overflow-wrap: anywhere; }
+.detail-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 14px; }
+.dialog .table-wrap { border: 1px solid var(--grid); border-radius: 8px; }
+.dialog th, .dialog td { white-space: nowrap; } /* 窄屏上横着滚，不把日期折成两行 */
+.dialog .scroll { max-height: 260px; overflow-y: auto; }
+.dialog .scroll th { position: sticky; top: 0; }
+.none-line { color: var(--ink-2); }
 .limit { color: var(--ink-2); }
 
 .toast {
   position: fixed;
-  left: 50%;
-  bottom: 24px;
+  inset: auto auto 24px 50%;
+  margin: 0;
+  border: 0;
   transform: translateX(-50%);
   background: var(--ink);
   color: var(--page);

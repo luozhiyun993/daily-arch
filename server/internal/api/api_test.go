@@ -31,6 +31,7 @@ type env struct {
 	t   *testing.T
 	srv *httptest.Server
 	st  *store.Store
+	cfg config.Config
 }
 
 func newEnv(t *testing.T, mutate func(*config.Config)) *env {
@@ -76,7 +77,7 @@ func newEnv(t *testing.T, mutate func(*config.Config)) *env {
 		admin.Exec(ctx, "drop schema "+schema+" cascade") //nolint:errcheck
 		admin.Close(ctx)
 	})
-	return &env{t: t, srv: srv, st: st}
+	return &env{t: t, srv: srv, st: st, cfg: cfg}
 }
 
 // do 发一个请求。body 是字符串时原样发送，否则编码成 JSON。
@@ -697,9 +698,13 @@ func TestRateLimitAndSwitches(t *testing.T) {
 		if err := e.st.AdminSetUserDisabled(context.Background(), a.userID, true); err != nil {
 			t.Fatal(err)
 		}
-		e.wantErr(401, "invalid_session", "GET", "/v1/daily", a.session, nil)
-		e.wantErr(401, "invalid_token", "GET", "/v1/push/quota", token, nil)
-		e.wantErr(401, "invalid_credential", "POST", "/v1/sessions", "", map[string]any{"device_credential": a.credential})
+		// 不是 401：App 收到 401 会当成设备被移除，清掉本机的数据
+		e.wantErr(403, "account_disabled", "GET", "/v1/daily", a.session, nil)
+		e.wantErr(403, "account_disabled", "GET", "/v1/push/quota", token, nil)
+		e.wantErr(403, "account_disabled", "POST", "/v1/sessions", "", map[string]any{"device_credential": a.credential})
+		// 不是自己的凭证照旧是 401，看不出哪个账户被停用了
+		e.wantErr(401, "invalid_credential", "POST", "/v1/sessions", "", map[string]any{"device_credential": a.credential + "x"})
+		e.wantErr(401, "invalid_token", "GET", "/v1/push/quota", token+"x", nil)
 		e.wantErr(403, "invalid_code", "POST", "/v1/devices/link", "", map[string]any{
 			"recovery_code": a.recovery, "device": map[string]any{"name": "x", "platform": "ios"}})
 	})

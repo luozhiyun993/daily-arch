@@ -55,6 +55,9 @@ func New(baseURL, apiKey, model string, maxTokens int, thinking string, usage bo
 // Model 返回配置的模型名。
 func (c *Client) Model() string { return c.model }
 
+// Close 关掉闲着的连接。正在进行的回答不受影响；换配置之后旧的客户端调一下，不用等连接自己超时。
+func (c *Client) Close() { c.http.CloseIdleConnections() }
+
 // UpstreamError 表示上游在开始输出之前就拒绝了请求。
 type UpstreamError struct {
 	Status int

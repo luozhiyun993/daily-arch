@@ -58,13 +58,25 @@ func (s *Store) AddDevice(ctx context.Context, userID, name, platform string, cr
 	return insertDevice(ctx, s.Pool, userID, name, platform, credHash)
 }
 
-// DeviceByCredential 用设备凭证找设备。已移除的设备和被禁用的用户找不到。
+// DeviceByCredential 用设备凭证找设备。已移除的设备找不到；用户被停用时返回 ErrDisabled。
+//
+// 停用和「找不到」要分开说：App 把「找不到」当成这台设备被移除了，会清掉本机的凭证和学习数据；
+// 停用是可以恢复的，不能让它走到那一步。
 func (s *Store) DeviceByCredential(ctx context.Context, credHash []byte) (Device, error) {
-	return scanDevice(s.Pool.QueryRow(ctx,
-		`select d.id::text, d.user_id::text, d.name, d.platform, d.created_at, d.last_seen_at
+	var d Device
+	var disabled bool
+	err := s.Pool.QueryRow(ctx,
+		`select d.id::text, d.user_id::text, d.name, d.platform, d.created_at, d.last_seen_at, u.disabled_at is not null
 		 from devices d join users u on u.id = d.user_id
-		 where d.credential_hash = $1 and d.revoked_at is null and u.disabled_at is null`,
-		credHash))
+		 where d.credential_hash = $1 and d.revoked_at is null`,
+		credHash).Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.CreatedAt, &d.LastSeenAt, &disabled)
+	if err != nil {
+		return Device{}, notFound(err)
+	}
+	if disabled {
+		return Device{}, ErrDisabled
+	}
+	return d, nil
 }
 
 // ListDevices 列出用户没被移除的设备。
@@ -118,15 +130,22 @@ func (s *Store) CreateSession(ctx context.Context, tokenHash []byte, deviceID st
 	return err
 }
 
-// SessionAuth 校验会话令牌，返回用户、设备和用户的等级。
+// SessionAuth 校验会话令牌，返回用户、设备和用户的等级。用户被停用时返回 ErrDisabled。
 // 等级每次请求都现查，管理员改了之后马上生效。
 func (s *Store) SessionAuth(ctx context.Context, tokenHash []byte) (userID, deviceID, tier string, err error) {
+	var disabled bool
 	err = s.Pool.QueryRow(ctx,
-		`select d.user_id::text, d.id::text, u.tier
+		`select d.user_id::text, d.id::text, u.tier, u.disabled_at is not null
 		 from sessions s join devices d on d.id = s.device_id join users u on u.id = d.user_id
-		 where s.token_hash = $1 and s.expires_at > now() and d.revoked_at is null and u.disabled_at is null`,
-		tokenHash).Scan(&userID, &deviceID, &tier)
-	return userID, deviceID, tier, notFound(err)
+		 where s.token_hash = $1 and s.expires_at > now() and d.revoked_at is null`,
+		tokenHash).Scan(&userID, &deviceID, &tier, &disabled)
+	if err != nil {
+		return "", "", "", notFound(err)
+	}
+	if disabled {
+		return "", "", "", ErrDisabled
+	}
+	return userID, deviceID, tier, nil
 }
 
 // TouchDevice 更新设备和用户的最后活跃时间，5 分钟内最多写一次。
@@ -276,6 +295,7 @@ func (s *Store) RevokeToken(ctx context.Context, userID, tokenID string) error {
 }
 
 // TokenAuth 校验访问令牌，并记下最后使用时间。返回的令牌带着主人的等级。
+// 令牌是对的、但主人被停用时返回 ErrDisabled（不记使用时间）。
 func (s *Store) TokenAuth(ctx context.Context, tokenHash []byte) (APIToken, error) {
 	var t APIToken
 	err := s.Pool.QueryRow(ctx,
@@ -283,7 +303,21 @@ func (s *Store) TokenAuth(ctx context.Context, tokenHash []byte) (APIToken, erro
 		 where t.token_hash = $1 and t.revoked_at is null and u.id = t.user_id and u.disabled_at is null
 		 returning t.id::text, t.user_id::text, t.name, t.hint, t.scopes, t.role, t.created_at, t.last_used_at, u.tier`,
 		tokenHash).Scan(&t.ID, &t.UserID, &t.Name, &t.Hint, &t.Scopes, &t.Role, &t.CreatedAt, &t.LastUsedAt, &t.Tier)
-	return t, notFound(err)
+	if notFound(err) != ErrNotFound {
+		return t, err
+	}
+	// 没认出来：分清是令牌不对，还是主人被停用了
+	var disabled bool
+	if err := s.Pool.QueryRow(ctx,
+		`select exists (select 1 from api_tokens t join users u on u.id = t.user_id
+		                where t.token_hash = $1 and t.revoked_at is null and u.disabled_at is not null)`,
+		tokenHash).Scan(&disabled); err != nil {
+		return APIToken{}, err
+	}
+	if disabled {
+		return APIToken{}, ErrDisabled
+	}
+	return APIToken{}, ErrNotFound
 }
 
 // EnsureSystemUser 返回系统用户（广播内容的所有者），没有就创建。
@@ -315,7 +349,7 @@ func (s *Store) AdminRevokeToken(ctx context.Context, tokenID string) error {
 }
 
 // AdminSetUserDisabled 是管理员的兜底操作：禁用或恢复一个用户。
-// 被禁用的用户，设备凭证、会话和令牌全部失效。
+// 被禁用的用户，设备凭证、会话和令牌都不认（接口回 403 account_disabled），恢复之后照常用。
 func (s *Store) AdminSetUserDisabled(ctx context.Context, userID string, disabled bool) error {
 	tag, err := s.Pool.Exec(ctx,
 		`update users set disabled_at = case when $2 then now() else null end where id = $1`,

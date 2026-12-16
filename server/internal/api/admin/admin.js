@@ -1,4 +1,4 @@
-// 看板的脚本。没有依赖：数据从 /v1/admin/… 取，图是自己画的 SVG。
+// 后台的脚本。没有依赖：数据从 /v1/admin/… 取，图是自己画的 SVG。
 // 页面的内容安全策略不许内联脚本和内联样式，所以样式都走 class，文字都走 textContent。
 'use strict';
 (() => {
@@ -15,12 +15,19 @@
     more: false,
     days: 1,          // 用户表的用量算多少天
     tier: '',         // 用户表只看哪一级
+    status: '',       // 用户表只看哪种状态：idle7 / idle30 / idle90 / disabled
     query: '',
     sort: { key: 'active', dir: -1 },
+    selected: new Set(), // 勾选的用户。只会是眼前列出来的那些，见 renderUsers
+    ai: null,         // 模型的配置（不含密钥）
+    aiDirty: false,   // 模型的表单改过还没保存：这时刷新数据不能把表单冲掉
+    view: 'overview',
     loadedAt: 0,
   };
   // 每发一次取数、每退出一次都加一。请求回来时号码对不上，说明后来又取了一次或者已经退出了，结果作废。
   let epoch = 0;
+  // 每退出一次加一。详情、模型这些单独发的请求回来时对不上，说明已经退出了。
+  let session = 0;
 
   // ---- 小工具 ----
 
@@ -83,15 +90,32 @@
     return dateOf(iso) + ' ' + p(t.getHours()) + ':' + p(t.getMinutes());
   }
 
+  const DAY = 86400000;
+  // 一个用户最后一次有动静：App 连上来，或者他的 Agent 令牌被用过（服务器算好的）。从没用过的按注册算。
+  const lastSeen = (u) => Date.parse(u.last_active_at || u.created_at);
+  const idleDays = (u) => Math.floor((Date.now() - lastSeen(u)) / DAY);
+
   let toastTimer = 0;
   function toast(text, bad) {
     const node = $('toast');
     node.textContent = text;
     node.classList.toggle('bad', !!bad);
+    hideToast();
     node.hidden = false;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { node.hidden = true; }, bad ? 5000 : 2500);
+    // 弹出来的框（详情、确认）在浏览器的最上层，普通元素盖不过它；提示也放到最上层去，才不会被压在下面
+    if (node.showPopover) node.showPopover();
+    toastTimer = setTimeout(hideToast, bad ? 6000 : 3000);
   }
+  function hideToast() {
+    const node = $('toast');
+    clearTimeout(toastTimer);
+    if (node.hidePopover && node.matches(':popover-open')) node.hidePopover();
+    node.hidden = true;
+  }
+
+  const json = (method, body) => ({
+    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
 
   // ---- 取数据 ----
 
@@ -114,13 +138,32 @@
     try { body = await resp.json(); } catch (_) { /* 不是 JSON 就只看状态码 */ }
     if (resp.ok) return body;
     const said = body && body.error && body.error.message;
-    const text = {
+    const issues = (body && body.error && body.error.issues) || [];
+    let text = {
       401: '令牌无效，或者已经被吊销。',
-      403: '这不是管理员令牌。看板要用 dailyarch admin-token 建的令牌。',
-      404: '这台服务器没有看板的接口，可能还是旧版本。',
+      403: '这不是管理员令牌。后台要用 dailyarch admin-token 建的令牌。',
+      404: said === 'no such endpoint' ? '这台服务器没有这个接口，可能还是旧版本。' : '已经不在了（可能在别处被删掉了），刷新一下再看。',
       429: '请求太频繁，等一会儿再试。',
     }[resp.status] || ('服务器返回 ' + resp.status + (said ? '：' + said : ''));
+    if (resp.status === 400 && issues.length) text = issues.map(issueText).join('；') + '。';
     throw new APIError(resp.status, text);
+  }
+
+  // 服务器说请求里哪一项不对，换成给人看的话。
+  const FIELDS = {
+    base_url: '接口地址', model: '模型', api_key: 'API 密钥', thinking: '思考', max_tokens: '回答上限',
+    note: '备注', tier: '等级', ids: '选中的用户', idle_days: '天数',
+  };
+  function issueText(issue) {
+    const name = FIELDS[issue.path] || issue.path || '请求';
+    const reason = issue.reason || '';
+    if (issue.path === 'api_key' && reason.includes('address changes')) return '换了接口地址，要把 API 密钥重新填一遍';
+    if (issue.path === 'max_tokens') return '回答上限要在 16 到 32768 之间';
+    if (issue.path === 'api_key' && reason.includes('Daily Arch token')) return 'API 密钥那一格填的是日拱自己的令牌（可能是浏览器自动填的），不是 AI 服务的密钥';
+    if (issue.path === 'base_url' && reason.startsWith('invalid')) return '接口地址要是 http:// 或 https:// 开头的地址，不带账号、问号和井号';
+    if (reason.startsWith('required')) return name + '要填';
+    if (reason.startsWith('too_long')) return name + '太长了';
+    return name + '不对';
   }
 
   // load 取一次数据并画出来。days 是用户表的用量算多少天：取成功了才记进 state，
@@ -131,11 +174,13 @@
     $('refresh').disabled = true;
     setStale(true);
     try {
-      const [overview, list] = await Promise.all([
+      const [overview, list, ai] = await Promise.all([
         api('/v1/admin/overview'),
         api('/v1/admin/users?days=' + days),
+        api('/v1/admin/ai'),
       ]);
       if (mine !== epoch) return false;
+      state.ai = ai;
       state.overview = overview;
       state.users = list.users || [];
       state.more = !!list.more;
@@ -196,6 +241,7 @@
   // forget 为 false 时留着存在标签页里的令牌：服务器一时连不上不该让人重新填一遍，刷新页面会再试。
   function signOut(message, forget = true) {
     epoch++;
+    session++;
     token = '';
     if (forget) {
       try { sessionStorage.removeItem(KEY); } catch (_) { /* 没存进去过 */ }
@@ -205,13 +251,25 @@
     state.more = false;
     state.days = 1;
     state.tier = '';
+    state.status = '';
     state.query = '';
+    state.selected.clear();
+    state.ai = null;
+    state.aiDirty = false;
     state.loadedAt = 0;
-    for (const id of ['tiles', 'charts', 'daily-table', 'users']) $(id).replaceChildren();
-    for (const id of ['server-line', 'today-date', 'updated', 'user-count', 'banner', 'toast']) $(id).textContent = '';
+    detailFor = '';
+    for (const id of ['detail', 'confirm']) if ($(id).open) $(id).close('');
+    for (const id of ['tiles', 'charts', 'daily-table', 'users', 'detail-body']) $(id).replaceChildren();
+    for (const id of ['server-line', 'today-date', 'updated', 'user-count', 'banner', 'toast', 'bulk-count',
+      'ai-status', 'ai-key-hint', 'ai-result', 'confirm-title', 'confirm-text']) $(id).textContent = '';
     $('banner').hidden = true;
-    $('toast').hidden = true;
+    $('bulk').hidden = true;
+    hideToast();
+    $('ai-form').reset(); // 填到一半的密钥也清掉
+    aiBusy(false);
+    $('ai-reset').hidden = true;
     $('search').value = '';
+    $('status-filter').value = '';
     $('refresh').disabled = false;
     setStale(false);
     syncRange();
@@ -248,6 +306,7 @@
     renderDailyTable();
     renderTierCounts();
     renderUsers();
+    renderAI();
   }
 
   function planText(plan) {
@@ -272,7 +331,8 @@
     } else if (srv.default_tier === 'free' || o.users.free > 0) {
       line += '；免费账户：' + planText(srv.free_plan);
     }
-    line += srv.ai_configured ? '。AI 模型：' + (srv.ai_model || '已配置') : '。没有配 AI';
+    line += srv.ai_configured ? '。AI 模型：' + (srv.ai_model || '已配置')
+      : (state.ai && !state.ai.enabled ? '。AI 关着' : '。没有配 AI');
     $('server-line').textContent = line;
     $('today-date').textContent = longDay(o.date) + '（' + o.timezone + '）';
     $('updated').textContent = '更新于 ' + timeOf(new Date(state.loadedAt).toISOString()).slice(11);
@@ -293,7 +353,7 @@
     const pushSub = ['昨天 ' + fmtInt(prev.pushes || 0)];
     if (today.push_rejected) pushSub.push('今天被拒 ' + fmtInt(today.push_rejected));
     const userSub = ['免费 ' + fmtInt(o.users.free), '付费 ' + fmtInt(o.users.paid)];
-    if (o.users.disabled) userSub.push('已禁用 ' + fmtInt(o.users.disabled));
+    if (o.users.disabled) userSub.push('已停用 ' + fmtInt(o.users.disabled));
     $('tiles').replaceChildren(
       tile('用户', fmtInt(o.users.total), userSub.join(' · ')),
       tile('今天活跃', fmtInt(today.active_users || 0),
@@ -510,9 +570,12 @@
     { key: 'asks', name: '提问', num: true, get: (u) => u.asks },
     { key: 'translations', name: '翻译', num: true, get: (u) => u.translations },
     { key: 'tokens', name: 'Token', num: true, get: (u) => u.prompt_tokens + u.completion_tokens },
-    { key: 'active', name: '最近活跃', get: (u) => (u.last_active_at ? Date.parse(u.last_active_at) : 0) },
+    { key: 'active', name: '最近动静', get: (u) => (u.last_active_at ? Date.parse(u.last_active_at) : 0) },
     { key: 'created', name: '注册', get: (u) => Date.parse(u.created_at) },
   ];
+
+  // 状态筛选里「多少天以上没动静」的几项
+  const STATUS_IDLE = { idle7: 7, idle30: 30, idle90: 90 };
 
   function renderTierCounts() {
     const counts = state.overview.users;
@@ -526,8 +589,11 @@
   function visibleUsers() {
     const q = state.query.trim().toLowerCase();
     const col = COLUMNS.find((c) => c.key === state.sort.key);
+    const idle = STATUS_IDLE[state.status];
     const list = state.users.filter((u) => {
       if (state.tier && u.tier !== state.tier) return false;
+      if (state.status === 'disabled' && !u.disabled) return false;
+      if (idle && idleDays(u) < idle) return false;
       if (!q) return true;
       return u.id.toLowerCase().includes(q) || u.note.toLowerCase().includes(q) ||
         (u.devices || []).some((name) => name.toLowerCase().includes(q));
@@ -544,7 +610,20 @@
     const list = visibleUsers();
     const range = state.days === 1 ? '今天' : '最近 ' + state.days + ' 天';
 
-    const head = el('tr');
+    // 勾选的只留眼前列出来的：筛选、搜索之后看不见的人不会被顺手动到
+    const shown = new Set(list.map((u) => u.id));
+    for (const id of [...state.selected]) if (!shown.has(id)) state.selected.delete(id);
+
+    const all = el('input', { type: 'checkbox', 'aria-label': '选中列出来的全部用户' });
+    all.checked = list.length > 0 && state.selected.size === list.length;
+    all.indeterminate = state.selected.size > 0 && state.selected.size < list.length;
+    all.disabled = !list.length;
+    all.addEventListener('change', () => {
+      if (all.checked) for (const u of list) state.selected.add(u.id);
+      else state.selected.clear();
+      renderUsers();
+    });
+    const head = el('tr', null, el('th', { class: 'pick' }, all));
     for (const col of COLUMNS) {
       const sorted = state.sort.key === col.key;
       const th = el('th', {
@@ -566,9 +645,10 @@
     for (const u of list) body.append(userRow(u));
     if (!list.length) {
       const text = state.users.length ? '没有符合条件的用户' : '还没有用户';
-      body.append(el('tr', { class: 'empty-row' }, el('td', { colspan: COLUMNS.length, text })));
+      body.append(el('tr', { class: 'empty-row' }, el('td', { colspan: COLUMNS.length + 1, text })));
     }
     $('users').replaceChildren(el('table', null, el('thead', null, head), body));
+    renderBulk();
 
     let count = list.length === state.users.length ? '共 ' + fmtInt(list.length) + ' 人'
       : fmtInt(list.length) + ' / ' + fmtInt(state.users.length) + ' 人';
@@ -596,10 +676,7 @@
       const commit = async () => {
         save.disabled = true;
         try {
-          const out = await api('/v1/admin/users/' + u.id, {
-            method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ note: input.value }),
-          });
+          const out = await api('/v1/admin/users/' + u.id, json('PATCH', { note: input.value }));
           u.note = out.note;
           toast('备注已保存');
           showNote();
@@ -620,22 +697,16 @@
     };
     showNote();
 
-    const copy = el('button', { type: 'button', class: 'link', text: '复制' });
-    copy.setAttribute('aria-label', '复制用户 ID ' + u.id);
-    copy.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(u.id);
-        toast('已复制用户 ID');
-      } catch (_) {
-        toast('复制不了，请手动选中', true);
-      }
-    });
+    const copy = copyButton(u.id);
+    const more = el('button', { type: 'button', class: 'link', text: '详情' });
+    more.setAttribute('aria-label', '看详情：' + (u.note || u.id));
+    more.addEventListener('click', () => openDetail(u));
     const devices = (u.devices || []).length ? u.devices.join('、') : '没有设备';
     const tokens = u.tokens ? ' · ' + u.tokens + ' 个 Agent 令牌' : '';
     const userCell = el('td', { class: 'user-cell' },
       noteBox,
-      el('div', { class: 'user-id' }, el('code', { text: u.id }), copy,
-        u.disabled ? el('span', { class: 'badge', text: '已禁用' }) : null),
+      el('div', { class: 'user-id' }, el('code', { text: u.id }), copy, more,
+        u.disabled ? el('span', { class: 'badge', text: '已停用' }) : null),
       el('div', { class: 'user-devices', text: devices + tokens }));
 
     // 等级：两个按钮，按下去的那个是现在的等级，点另一个就改。
@@ -663,7 +734,16 @@
     const active = el('td', { text: ago(u.last_active_at) });
     if (u.last_active_at) active.title = timeOf(u.last_active_at);
 
-    return el('tr', null,
+    const pick = el('input', { type: 'checkbox', 'aria-label': '选中 ' + (u.note || u.id) });
+    pick.checked = state.selected.has(u.id);
+    const row = el('tr', { class: [pick.checked ? 'picked' : '', u.disabled ? 'off' : ''].join(' ').trim() || null });
+    pick.addEventListener('change', () => {
+      if (pick.checked) state.selected.add(u.id);
+      else state.selected.delete(u.id);
+      renderUsers();
+    });
+    row.append(
+      el('td', { class: 'pick' }, pick),
       userCell,
       el('td', { class: 'tier-cell' }, seg),
       pushCell,
@@ -672,15 +752,27 @@
       tokenCell,
       active,
       el('td', { text: dateOf(u.created_at) }));
+    return row;
+  }
+
+  function copyButton(id) {
+    const copy = el('button', { type: 'button', class: 'link', text: '复制' });
+    copy.setAttribute('aria-label', '复制用户 ID ' + id);
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(id);
+        toast('已复制用户 ID');
+      } catch (_) {
+        toast('复制不了，请手动选中', true);
+      }
+    });
+    return copy;
   }
 
   async function setTier(u, tier, seg) {
     for (const button of seg.children) button.disabled = true;
     try {
-      const out = await api('/v1/admin/users/' + u.id, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tier }),
-      });
+      const out = await api('/v1/admin/users/' + u.id, json('PATCH', { tier }));
       const counts = state.overview.users;
       counts[u.tier] -= 1;
       counts[out.tier] += 1;
@@ -698,6 +790,407 @@
   function failed(err) {
     if (err.status === 401 || err.status === 403) return signOut(err.message);
     toast('没有改成：' + err.message, true);
+  }
+
+  // ---- 对选中的一批用户 ----
+
+  function renderBulk() {
+    const n = state.selected.size;
+    $('bulk').hidden = n === 0;
+    $('bulk-count').textContent = n ? '已选 ' + fmtInt(n) + ' 人' : '';
+  }
+
+  // 动手之前问一句。返回 true 表示点了确认；Esc、点取消都是 false。
+  function confirmBox({ title, text, ok, danger }) {
+    return new Promise((resolve) => {
+      const box = $('confirm');
+      $('confirm-title').textContent = title;
+      $('confirm-text').textContent = text;
+      const button = $('confirm-ok');
+      button.textContent = ok;
+      button.className = danger ? 'danger solid' : 'primary';
+      box.returnValue = '';
+      box.addEventListener('close', () => resolve(box.returnValue === 'ok'), { once: true });
+      box.showModal();
+      $('confirm-cancel').focus(); // 手滑按回车不会确认
+    });
+  }
+
+  const BATCH = 500; // 服务器一次最多收这么多个
+  const DISABLE_TEXT = '他的 App 会连不上服务器（提示账户已停用），Agent 令牌也不能再推内容。' +
+    '服务器上的数据和 App 里的数据都留着，恢复之后照常用，不用重新登录。';
+
+  async function bulk(action, tier) {
+    const ids = [...state.selected];
+    const n = ids.length;
+    if (!n) return;
+    const body = { action };
+    if (action === 'tier') body.tier = tier;
+    if (action === 'disable') {
+      const yes = await confirmBox({
+        title: '停用 ' + n + ' 个用户？',
+        text: DISABLE_TEXT.replace('他', '他们'),
+        ok: '停用',
+      });
+      if (!yes) return;
+    }
+    if (action === 'delete') {
+      const idle = STATUS_IDLE[state.status];
+      if (idle) body.idle_days = idle;
+      const yes = await confirmBox({
+        title: '删除 ' + n + ' 个用户？',
+        text: '他们的设备、令牌、推过的内容、学习记录和用量都会删掉，不能恢复。' +
+          (idle ? '\n\n只删到现在仍然 ' + idle + ' 天以上没动静的：名单取回来之后又用起来的人会留下。' : ''),
+        ok: '删除 ' + n + ' 个用户', danger: true,
+      });
+      if (!yes) return;
+    }
+    const mine = session;
+    for (const button of $('bulk').querySelectorAll('button')) button.disabled = true;
+    let changed = 0;
+    try {
+      for (let i = 0; i < n; i += BATCH) {
+        const out = await api('/v1/admin/users/batch', json('POST', { ...body, ids: ids.slice(i, i + BATCH) }));
+        changed += out.changed;
+      }
+      if (mine !== session) return;
+      const rest = n - changed;
+      toast({
+        tier: '已把 ' + changed + ' 人设为' + (tier === 'paid' ? '付费账户' : '免费账户') + (rest ? '，另外 ' + rest + ' 人本来就是' : ''),
+        disable: '已停用 ' + changed + ' 人' + (rest ? '，另外 ' + rest + ' 人本来就停用了' : ''),
+        enable: '已恢复 ' + changed + ' 人' + (rest ? '，另外 ' + rest + ' 人本来就是正常的' : ''),
+        delete: '已删除 ' + changed + ' 人' + (rest ? '；' + rest + ' 人没有删（已经不在了，或者这期间又有了动静）' : ''),
+      }[action]);
+      state.selected.clear();
+    } catch (err) {
+      if (mine !== session) return;
+      if (err.status === 401 || err.status === 403) return signOut(err.message);
+      toast((changed ? '只做了一部分（' + changed + ' 人）：' : '没有做成：') + err.message, true);
+    } finally {
+      for (const button of $('bulk').querySelectorAll('button')) button.disabled = false;
+    }
+    refresh();
+  }
+
+  // ---- 一个用户的详情 ----
+
+  let detailFor = ''; // 详情框里现在是谁
+
+  function openDetail(u) {
+    detailFor = u.id;
+    $('detail-title').textContent = u.note || '用户详情';
+    $('detail-body').replaceChildren(el('p', { class: 'muted', text: '正在取…' }));
+    if (!$('detail').open) $('detail').showModal();
+    return loadDetail(u.id);
+  }
+
+  async function loadDetail(id) {
+    const mine = session;
+    const stale = () => mine !== session || detailFor !== id;
+    try {
+      const d = await api('/v1/admin/users/' + id);
+      if (!stale()) renderDetail(d);
+    } catch (err) {
+      if (stale()) return;
+      if (err.status === 401 || err.status === 403) return signOut(err.message);
+      $('detail-body').replaceChildren(el('p', { class: 'error', text: '没有取到：' + err.message }));
+    }
+  }
+
+  function fact(name, value, sub) {
+    return el('div', null, el('dt', { text: name }), el('dd', { text: value }),
+      sub ? el('div', { class: 'muted small', text: sub }) : null);
+  }
+
+  function miniTable(headers, rows, scroll) {
+    const head = el('tr');
+    for (const [name, num] of headers) head.append(el('th', { scope: 'col', class: num ? 'num' : null, text: name }));
+    const body = el('tbody');
+    for (const cells of rows) {
+      const tr = el('tr');
+      cells.forEach((cell, i) => {
+        const td = el('td', { class: headers[i][1] ? 'num' : null });
+        td.append(cell);
+        tr.append(td);
+      });
+      body.append(tr);
+    }
+    return el('div', { class: 'table-wrap' + (scroll ? ' scroll' : '') }, el('table', null, el('thead', null, head), body));
+  }
+
+  const PLATFORMS = { ios: 'iPhone / iPad', macos: 'Mac', android: 'Android', web: '网页' };
+  const SCOPES = { brief: '简报', article: '文章', scene: '实战' };
+
+  function renderDetail(d) {
+    const u = d.user;
+    const who = u.note || u.id.slice(0, 8);
+    $('detail-title').textContent = u.note || '用户详情';
+
+    // 改完一样东西：详情重新取，后面的用户表也跟着刷新
+    const act = async (button, run, done) => {
+      button.disabled = true;
+      try {
+        await run();
+        toast(done);
+        refresh();
+        await loadDetail(u.id);
+      } catch (err) {
+        button.disabled = false;
+        failed(err);
+      }
+    };
+
+    const tierButton = el('button', { type: 'button', text: u.tier === 'paid' ? '改成免费账户' : '改成付费账户' });
+    tierButton.addEventListener('click', () => {
+      const tier = u.tier === 'paid' ? 'free' : 'paid';
+      act(tierButton, () => api('/v1/admin/users/' + u.id, json('PATCH', { tier })),
+        who + ' 已设为' + (tier === 'paid' ? '付费账户' : '免费账户'));
+    });
+    const offButton = el('button', { type: 'button', text: u.disabled ? '恢复这个用户' : '停用' });
+    offButton.addEventListener('click', async () => {
+      if (!u.disabled && !(await confirmBox({
+        title: '停用 ' + who + '？',
+        text: DISABLE_TEXT,
+        ok: '停用',
+      }))) return;
+      act(offButton, () => api('/v1/admin/users/' + u.id, json('PATCH', { disabled: !u.disabled })),
+        who + (u.disabled ? ' 已恢复' : ' 已停用'));
+    });
+    const deleteButton = el('button', { type: 'button', class: 'danger', text: '删除用户' });
+    deleteButton.addEventListener('click', async () => {
+      const yes = await confirmBox({
+        title: '删除 ' + who + '？',
+        text: '用户 ' + u.id + '\n\n他的设备、令牌、推过的内容（' + d.data.contents + ' 篇）、实战（' + d.data.scenes +
+          ' 个）、学习记录（' + fmtInt(d.data.sync_records) + ' 条）和用量都会删掉，不能恢复。',
+        ok: '删除', danger: true,
+      });
+      if (!yes) return;
+      deleteButton.disabled = true;
+      try {
+        await api('/v1/admin/users/' + u.id, { method: 'DELETE' });
+        detailFor = '';
+        $('detail').close('');
+        toast(who + ' 已删除');
+        refresh();
+      } catch (err) {
+        deleteButton.disabled = false;
+        failed(err);
+      }
+    });
+
+    const revoke = (kind, item, title, text) => {
+      const button = el('button', { type: 'button', class: 'link', text: kind === 'devices' ? '移除' : '吊销' });
+      button.setAttribute('aria-label', title);
+      button.addEventListener('click', async () => {
+        if (!(await confirmBox({ title: title + '？', text, ok: kind === 'devices' ? '移除' : '吊销' }))) return;
+        act(button, () => api('/v1/admin/users/' + u.id + '/' + kind + '/' + item.id, { method: 'DELETE' }),
+          kind === 'devices' ? '设备已移除' : '令牌已吊销');
+      });
+      return button;
+    };
+    const when = (iso) => (iso ? ago(iso) : '从没有过');
+
+    const devices = d.devices.length
+      ? miniTable([['设备'], ['类型'], ['关联于'], ['最近连上'], ['']], d.devices.map((x) => [
+        x.name, PLATFORMS[x.platform] || x.platform, dateOf(x.created_at), when(x.last_seen_at),
+        revoke('devices', x, '移除设备「' + x.name + '」', '这台设备马上被退出登录，要用恢复码或者关联码才能再连上。'),
+      ]))
+      : el('p', { class: 'none-line', text: '没有设备。' });
+    const tokens = d.tokens.length
+      ? miniTable([['令牌'], ['末四位'], ['能推'], ['建于'], ['最近使用'], ['']], d.tokens.map((x) => [
+        x.name, el('code', { text: x.hint }), (x.scopes || []).map((k) => SCOPES[k] || k).join('、') || '—',
+        dateOf(x.created_at), when(x.last_used_at),
+        revoke('tokens', x, '吊销令牌「' + x.name + '」', '用这个令牌的 Agent 马上不能再推内容。吊销之后不能恢复，只能让用户重新建一个。'),
+      ]))
+      : el('p', { class: 'none-line', text: '没有 Agent 令牌。' });
+
+    const used = d.daily.filter((x) => x.pushes || x.push_updated || x.push_rejected || x.asks || x.translations ||
+      x.prompt_tokens || x.completion_tokens).reverse();
+    const usage = used.length
+      ? miniTable([['日期'], ['推送：新建', true], ['更新', true], ['被拒', true], ['提问', true], ['翻译', true],
+        ['输入 token', true], ['输出 token', true]], used.map((x) => [
+        x.date + ' ' + WEEK[parseDay(x.date).getDay()], fmtInt(x.pushes), fmtInt(x.push_updated), fmtInt(x.push_rejected),
+        fmtInt(x.asks), fmtInt(x.translations), fmtInt(x.prompt_tokens), fmtInt(x.completion_tokens),
+      ]), true)
+      : el('p', { class: 'none-line', text: '这 ' + d.days + ' 天没有推过内容，也没有用过 AI。' });
+
+    $('detail-body').replaceChildren(
+      el('div', { class: 'detail-id' }, el('code', { text: u.id }), ' ', copyButton(u.id)),
+      el('dl', { class: 'facts' },
+        fact('等级', u.tier === 'paid' ? '付费账户' : '免费账户'),
+        fact('状态', u.disabled ? '已停用' : '正常'),
+        fact('注册', timeOf(u.created_at)),
+        fact('最近动静', u.last_active_at ? ago(u.last_active_at) : '从没用过', u.last_active_at ? timeOf(u.last_active_at) : ''),
+        fact('存在服务器上的', d.data.contents + ' 篇内容 · ' + d.data.scenes + ' 个实战',
+          fmtInt(d.data.sync_records) + ' 条学习记录')),
+      el('div', { class: 'detail-actions' }, tierButton, offButton, deleteButton),
+      el('h3', { text: '设备（' + d.devices.length + '）' }), devices,
+      el('h3', { text: 'Agent 令牌（' + d.tokens.length + '）' }), tokens,
+      el('h3', { text: '最近 ' + d.days + ' 天的用量' }),
+      el('dl', { class: 'facts' },
+        fact('推送', fmtInt(u.pushes) + ' 条', u.push_rejected ? '被拒 ' + fmtInt(u.push_rejected) : ''),
+        fact('AI 提问', fmtInt(u.asks) + ' 次'),
+        fact('选中翻译', fmtInt(u.translations) + ' 次'),
+        fact('Token', fmtBig(u.prompt_tokens + u.completion_tokens),
+          '输入 ' + fmtBig(u.prompt_tokens) + ' · 输出 ' + fmtBig(u.completion_tokens))),
+      el('h3', { text: '有用量的日子' }), usage);
+  }
+
+  // ---- 模型 ----
+
+  function renderAI() {
+    const a = state.ai;
+    if (!a) return;
+    let line = a.source === 'dashboard'
+      ? '现在用的是在这里保存的配置（' + timeOf(a.updated_at) + ' 保存）。'
+      : '现在用的是服务器环境变量里的配置（DA_AI_*）。在这里保存之后，以这里的为准。';
+    if (!a.enabled) line += 'AI 现在关着。';
+    else if (!a.active) line += '还没有密钥，AI 用不了。';
+    $('ai-status').textContent = line;
+    $('ai-reset').hidden = a.source !== 'dashboard';
+    $('ai-key-hint').textContent = a.api_key_set
+      ? '已经存了一把密钥' + (a.api_key_hint ? '，末四位是 ' + a.api_key_hint : '') + '。留空表示不换；换接口地址时要重新填一遍。存进去的密钥不会再显示出来。'
+      : '还没有密钥。存进去之后不会再显示出来。';
+    $('ai-key').placeholder = a.api_key_set ? '留空表示不换' : '';
+    if (!state.aiDirty) fillAI();
+  }
+
+  function fillAI() {
+    const a = state.ai;
+    $('ai-enabled').checked = a.enabled;
+    $('ai-base').value = a.base_url;
+    $('ai-model').value = a.model;
+    $('ai-key').value = '';
+    $('ai-thinking').value = a.thinking || 'disabled';
+    $('ai-max').value = a.max_tokens || 1500;
+    $('ai-usage').checked = a.report_usage;
+    state.aiDirty = false;
+    baseHint();
+  }
+
+  function readAI() {
+    const body = {
+      enabled: $('ai-enabled').checked,
+      base_url: $('ai-base').value.trim(),
+      model: $('ai-model').value.trim(),
+      thinking: $('ai-thinking').value,
+      max_tokens: Number($('ai-max').value),
+      report_usage: $('ai-usage').checked,
+    };
+    const key = $('ai-key').value.trim();
+    if (key) body.api_key = key;
+    return body;
+  }
+
+  // 明文 HTTP 的地址提醒一句（本机的不算）。
+  function baseHint() {
+    const hint = $('ai-base-hint');
+    const m = /^http:\/\/([^/:]+)/i.exec($('ai-base').value.trim());
+    const plain = m && !['localhost', '127.0.0.1', '[::1]'].includes(m[1].toLowerCase());
+    hint.classList.toggle('warn', !!plain);
+    hint.replaceChildren(...(plain
+      ? ['这个地址是明文 HTTP：密钥和用户提问的内容会不加密地发出去。']
+      : ['OpenAI 兼容格式的接口，请求会发到这个地址后面的 ', el('code', { text: '/chat/completions' }), '。']));
+  }
+
+  function aiResult(kind, text) {
+    const node = $('ai-result');
+    node.className = kind;
+    node.textContent = text;
+  }
+
+  function aiBusy(on) {
+    for (const id of ['ai-test', 'ai-save', 'ai-reset']) $(id).disabled = on;
+  }
+
+  const AI_FAIL = {
+    ai_bad_key: '上游不认这把密钥',
+    ai_no_balance: '上游的账户没有余额了',
+    ai_not_found: '上游说没有这个地址，或者没有这个模型',
+    ai_busy: '上游说请求太频繁',
+    ai_upstream: '上游拒绝了请求',
+    ai_timeout: '等了 20 秒没有等到回答',
+    ai_unreachable: '连不上这个地址',
+    ai_interrupted: '回答到一半断了',
+    ai_empty: '上游没有回答任何内容（开着思考的话，把回答上限调大一些再试）',
+  };
+
+  // run 做一次和模型配置有关的请求。回来时已经退出了就返回 undefined。
+  async function aiCall(doing, failedText, run) {
+    const mine = session;
+    aiBusy(true);
+    aiResult('muted', doing);
+    try {
+      const out = await run();
+      return mine === session ? out : undefined;
+    } catch (err) {
+      if (mine !== session) return undefined;
+      if (err.status === 401 || err.status === 403) { signOut(err.message); return undefined; }
+      aiResult('bad', failedText + err.message);
+      return undefined;
+    } finally {
+      aiBusy(false); // 不管这期间退没退出都放开：不然重新登录之后这三个按钮一直是灰的
+    }
+  }
+
+  async function testAI() {
+    if (!$('ai-form').reportValidity()) return;
+    const body = readAI();
+    const r = await aiCall('正在问上游一句话…', '没有测成：', () => api('/v1/admin/ai/test', json('POST', body)));
+    if (!r) return;
+    const took = r.ms < 1000 ? r.ms + ' 毫秒' : (r.ms / 1000).toFixed(1) + ' 秒';
+    if (!r.ok) {
+      aiResult('bad', '没有通：' + (AI_FAIL[r.code] || r.code) + (r.status ? '（上游返回 ' + r.status + '）' : '') +
+        (r.detail ? '。上游的原话：' + r.detail : '。'));
+      return;
+    }
+    let text = '通了。' + r.model + ' 回答「' + r.reply + '」，用时 ' + took;
+    if (r.usage_reported) text += '，输入 ' + r.prompt_tokens + ' / 输出 ' + r.completion_tokens + ' token。';
+    else text += body.report_usage ? '。上游没有报 token 用量：概览里的 Token 会一直是 0。' : '。';
+    if (state.aiDirty) text += '这只是测试，还没有保存。';
+    aiResult('ok', text);
+  }
+
+  async function saveAI() {
+    const body = readAI();
+    const out = await aiCall('正在保存…', '没有保存：', () => api('/v1/admin/ai', json('PUT', body)));
+    if (!out) return;
+    state.ai = out;
+    state.aiDirty = false;
+    renderAI();
+    aiResult('ok', out.active ? '已保存，马上生效。' : (out.enabled ? '已保存。' : '已保存，AI 已经关掉。'));
+    refresh(); // 页头上的模型名跟着变
+  }
+
+  async function resetAI() {
+    const yes = await confirmBox({
+      title: '恢复成环境变量里的配置？',
+      text: '在这里保存的地址、模型和密钥都会丢掉，改用服务器环境变量（DA_AI_*）里的。环境变量里没有密钥的话，AI 就用不了了。',
+      ok: '恢复',
+    });
+    if (!yes) return;
+    const out = await aiCall('正在恢复…', '没有恢复：', () => api('/v1/admin/ai', { method: 'DELETE' }));
+    if (!out) return;
+    state.ai = out;
+    state.aiDirty = false;
+    renderAI();
+    aiResult('ok', '已经改用环境变量里的配置。');
+    refresh();
+  }
+
+  // ---- 概览 / 用户 / 模型 ----
+
+  const VIEWS = ['overview', 'users', 'model'];
+
+  function showView() {
+    const want = location.hash.slice(1);
+    state.view = VIEWS.includes(want) ? want : 'overview';
+    for (const v of VIEWS) $('view-' + v).hidden = v !== state.view;
+    for (const a of $('tabs').children) {
+      if (a.dataset.view === state.view) a.setAttribute('aria-current', 'page');
+      else a.removeAttribute('aria-current');
+    }
+    if (state.view === 'overview') drawCharts(); // 藏着的时候量不到宽度，露出来再画
   }
 
   // ---- 接上事件 ----
@@ -736,6 +1229,34 @@
     state.query = e.target.value;
     renderUsers();
   });
+  $('status-filter').addEventListener('change', (e) => {
+    state.status = e.target.value;
+    renderUsers();
+  });
+  $('bulk').addEventListener('click', (e) => {
+    const button = e.target.closest('button');
+    if (!button) return;
+    if (button.dataset.action === 'clear') {
+      state.selected.clear();
+      renderUsers();
+    } else {
+      bulk(button.dataset.action, button.dataset.tier);
+    }
+  });
+  $('confirm-ok').addEventListener('click', () => $('confirm').close('ok'));
+  $('confirm-cancel').addEventListener('click', () => $('confirm').close(''));
+  $('detail-close').addEventListener('click', () => $('detail').close(''));
+  $('detail').addEventListener('close', () => { detailFor = ''; });
+  $('ai-form').addEventListener('input', () => { state.aiDirty = true; });
+  $('ai-form').addEventListener('change', () => { state.aiDirty = true; });
+  $('ai-base').addEventListener('input', baseHint);
+  $('ai-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    saveAI();
+  });
+  $('ai-test').addEventListener('click', testAI);
+  $('ai-reset').addEventListener('click', resetAI);
+  window.addEventListener('hashchange', showView);
   // 切回这个标签页时，数据超过一分钟就自己刷新一次
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && token && state.overview && Date.now() - state.loadedAt > 60000) refresh();
@@ -743,6 +1264,7 @@
 
   new ResizeObserver(drawCharts).observe($('charts'));
 
+  showView();
   if (token) signIn(token);
   else showLogin('');
 })();

@@ -183,9 +183,14 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store) error {
 	case cfg.RegistrationCode == "":
 		log.Warn("DA_REGISTRATION_CODE is empty: new users cannot register")
 	}
+	app := api.New(cfg, st, log)
+	// 运营者在后台保存过的设置（AI 的地址、密钥、模型）盖过环境变量里的
+	if err := app.LoadSettings(ctx); err != nil {
+		return fmt.Errorf("load settings: %w", err)
+	}
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           api.New(cfg, st, log).Handler(),
+		Handler:           app.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

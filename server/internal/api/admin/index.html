@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>日拱 · 看板</title>
+<title>日拱 · 后台</title>
 <link rel="stylesheet" href="/admin/admin.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
 
 <main id="login" class="login" hidden>
   <form id="login-form" class="card login-card" autocomplete="off">
-    <h1>日拱 · 看板</h1>
+    <h1>日拱 · 后台</h1>
     <p class="muted">填管理员令牌。令牌是在服务器上用 <code>dailyarch admin-token</code> 建的，以 <code>da_</code> 开头。</p>
     <label for="token">管理员令牌</label>
     <input id="token" type="password" spellcheck="false" autocapitalize="off" autocomplete="off" required>
@@ -25,7 +25,7 @@
 <div id="app" hidden>
   <header class="top">
     <div>
-      <h1>日拱 · 看板</h1>
+      <h1>日拱 · 后台</h1>
       <p id="server-line" class="muted"></p>
     </div>
     <div class="top-actions">
@@ -35,43 +35,131 @@
     </div>
   </header>
 
+  <nav id="tabs" class="tabs" aria-label="后台的几个部分">
+    <a href="#overview" data-view="overview">概览</a>
+    <a href="#users" data-view="users">用户</a>
+    <a href="#model" data-view="model">模型</a>
+  </nav>
+
   <p id="banner" class="error banner" role="alert" hidden></p>
 
-  <section aria-labelledby="h-today">
-    <h2 id="h-today">今天 <span id="today-date" class="muted"></span></h2>
-    <div id="tiles" class="tiles"></div>
-  </section>
+  <div id="view-overview" class="view">
+    <section aria-labelledby="h-today">
+      <h2 id="h-today">今天 <span id="today-date" class="muted"></span></h2>
+      <div id="tiles" class="tiles"></div>
+    </section>
 
-  <section aria-labelledby="h-trend">
-    <div class="section-head">
-      <h2 id="h-trend">最近 30 天</h2>
-      <button id="table-toggle" type="button" aria-expanded="false" aria-controls="daily-table">看表格</button>
-    </div>
-    <div id="charts" class="charts"></div>
-    <div id="daily-table" class="card table-wrap" hidden></div>
-  </section>
+    <section aria-labelledby="h-trend">
+      <div class="section-head">
+        <h2 id="h-trend">最近 30 天</h2>
+        <button id="table-toggle" type="button" aria-expanded="false" aria-controls="daily-table">看表格</button>
+      </div>
+      <div id="charts" class="charts"></div>
+      <div id="daily-table" class="card table-wrap" hidden></div>
+    </section>
+  </div>
 
-  <section aria-labelledby="h-users">
-    <h2 id="h-users">用户</h2>
-    <div class="filters">
-      <div class="seg" role="group" aria-label="用量算多少天" id="range">
-        <button type="button" data-days="1" aria-pressed="true">今天</button>
-        <button type="button" data-days="7" aria-pressed="false">最近 7 天</button>
-        <button type="button" data-days="30" aria-pressed="false">最近 30 天</button>
+  <div id="view-users" class="view" hidden>
+    <section aria-labelledby="h-users">
+      <h2 id="h-users">用户</h2>
+      <div class="filters">
+        <div class="seg" role="group" aria-label="用量算多少天" id="range">
+          <button type="button" data-days="1" aria-pressed="true">今天</button>
+          <button type="button" data-days="7" aria-pressed="false">最近 7 天</button>
+          <button type="button" data-days="30" aria-pressed="false">最近 30 天</button>
+        </div>
+        <div class="seg" role="group" aria-label="账户等级" id="tier-filter">
+          <button type="button" data-tier="" aria-pressed="true">全部</button>
+          <button type="button" data-tier="free" aria-pressed="false">免费</button>
+          <button type="button" data-tier="paid" aria-pressed="false">付费</button>
+        </div>
+        <select id="status-filter" aria-label="按状态筛选">
+          <option value="">不限状态</option>
+          <option value="idle7">7 天以上没动静</option>
+          <option value="idle30">30 天以上没动静</option>
+          <option value="idle90">90 天以上没动静</option>
+          <option value="disabled">已停用</option>
+        </select>
+        <input id="search" type="search" placeholder="搜用户 ID、备注、设备名" aria-label="搜用户">
+        <span id="user-count" class="muted small"></span>
       </div>
-      <div class="seg" role="group" aria-label="账户等级" id="tier-filter">
-        <button type="button" data-tier="" aria-pressed="true">全部</button>
-        <button type="button" data-tier="free" aria-pressed="false">免费</button>
-        <button type="button" data-tier="paid" aria-pressed="false">付费</button>
+      <div id="bulk" class="bulk card" role="region" aria-label="对选中的用户" hidden>
+        <strong id="bulk-count"></strong>
+        <button type="button" data-action="tier" data-tier="free">设为免费</button>
+        <button type="button" data-action="tier" data-tier="paid">设为付费</button>
+        <button type="button" data-action="disable">停用</button>
+        <button type="button" data-action="enable">恢复</button>
+        <button type="button" data-action="delete" class="danger">删除</button>
+        <button type="button" data-action="clear" class="link">取消选择</button>
       </div>
-      <input id="search" type="search" placeholder="搜用户 ID、备注、设备名" aria-label="搜用户">
-      <span id="user-count" class="muted small"></span>
-    </div>
-    <div id="users" class="card table-wrap"></div>
-  </section>
+      <div id="users" class="card table-wrap"></div>
+    </section>
+  </div>
+
+  <div id="view-model" class="view" hidden>
+    <section aria-labelledby="h-model">
+      <h2 id="h-model">AI 模型</h2>
+      <form id="ai-form" class="card form" autocomplete="off">
+        <p id="ai-status" class="muted"></p>
+
+        <label class="check"><input id="ai-enabled" type="checkbox"> <span>启用 AI</span></label>
+        <p class="hint">关掉之后 App 里不能提问，也不能翻译。配置留着，随时可以再打开。</p>
+
+        <label for="ai-base">接口地址</label>
+        <input id="ai-base" type="text" inputmode="url" spellcheck="false" autocapitalize="off" maxlength="300" required
+               placeholder="https://api.deepseek.com">
+        <p id="ai-base-hint" class="hint">OpenAI 兼容格式的接口，请求会发到这个地址后面的 <code>/chat/completions</code>。</p>
+
+        <label for="ai-model">模型</label>
+        <input id="ai-model" type="text" spellcheck="false" autocapitalize="off" maxlength="100" required
+               placeholder="deepseek-flash">
+
+        <label for="ai-key">API 密钥</label>
+        <input id="ai-key" type="password" spellcheck="false" autocapitalize="off" autocomplete="new-password" maxlength="500">
+        <p id="ai-key-hint" class="hint"></p>
+
+        <label for="ai-thinking">思考</label>
+        <select id="ai-thinking">
+          <option value="disabled">关闭（回答快，花得少）</option>
+          <option value="enabled">开启</option>
+          <option value="omit">不传这个参数（上游不认识它时选这个）</option>
+        </select>
+
+        <label for="ai-max">一次回答最多多少 token</label>
+        <input id="ai-max" type="number" min="16" max="32768" step="1" required>
+
+        <label class="check"><input id="ai-usage" type="checkbox"> <span>让上游报 token 用量</span></label>
+        <p class="hint">概览里的 Token 数靠它。个别兼容服务不认识这个参数、一带就报错时关掉。</p>
+
+        <div class="form-actions">
+          <button id="ai-test" type="button">测试连接</button>
+          <button id="ai-save" type="submit" class="primary">保存</button>
+          <button id="ai-reset" type="button" class="link" hidden>恢复成服务器环境变量里的配置</button>
+        </div>
+        <p id="ai-result" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+  </div>
 </div>
 
-<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<dialog id="detail" class="card dialog wide" aria-labelledby="detail-title">
+  <div class="dialog-head">
+    <h2 id="detail-title">用户详情</h2>
+    <button id="detail-close" type="button">关闭</button>
+  </div>
+  <div id="detail-body"></div>
+</dialog>
+
+<dialog id="confirm" class="card dialog" aria-labelledby="confirm-title">
+  <h2 id="confirm-title"></h2>
+  <p id="confirm-text"></p>
+  <div class="form-actions end">
+    <button id="confirm-cancel" type="button">取消</button>
+    <button id="confirm-ok" type="button"></button>
+  </div>
+</dialog>
+
+<div id="toast" class="toast" popover="manual" role="status" aria-live="polite" hidden></div>
 <script src="/admin/admin.js"></script>
 </body>
 </html>

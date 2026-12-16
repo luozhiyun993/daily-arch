@@ -200,6 +200,7 @@ final class AppModel {
             }
             account = fresh
             translator?.locked = fresh?.translateLocked ?? false
+            if fresh?.aiConfigured == true { translator?.serverHasAI() }
         } catch APIError.signedOut {
             // 等的时候已经退出、又登了别的账户：这个 401 是旧账户的，不能把新账户登出去
             guard self.client === client else { return }

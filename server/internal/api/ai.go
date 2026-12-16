@@ -142,7 +142,8 @@ func (s *Server) aiStatus(w http.ResponseWriter, r *http.Request, c clientAuth) 
 	}
 	plan := s.plan(c.Tier)
 	// allowed：这个用户的等级让不让用。enabled 说的是服务器有没有配 AI，两个都是 true 才能问。
-	out := map[string]any{"enabled": s.ai != nil, "allowed": plan.AI, "date": day, "used": used}
+	ai := s.llm()
+	out := map[string]any{"enabled": ai != nil, "allowed": plan.AI, "date": day, "used": used}
 	if limit := s.cfg.Limits.AIPerDay; limit > 0 {
 		out["limit"] = limit
 		out["remaining"] = max(0, limit-used)
@@ -153,8 +154,8 @@ func (s *Server) aiStatus(w http.ResponseWriter, r *http.Request, c clientAuth) 
 		translate["remaining"] = max(0, limit-translated)
 	}
 	out["translate"] = translate
-	if s.ai != nil {
-		out["model"] = s.ai.Model()
+	if ai != nil {
+		out["model"] = ai.Model()
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -167,7 +168,8 @@ func (s *Server) aiStatus(w http.ResponseWriter, r *http.Request, c clientAuth) 
 //
 // 开始输出之前的错误照常是 JSON 错误响应。
 func (s *Server) aiAsk(w http.ResponseWriter, r *http.Request, c clientAuth) {
-	if s.ai == nil {
+	ai := s.llm() // 取一次用到底：回答到一半时运营者换了配置，这一次照旧的走完
+	if ai == nil {
 		writeError(w, http.StatusServiceUnavailable, "ai_disabled", "AI is not configured on this server")
 		return
 	}
@@ -204,7 +206,7 @@ func (s *Server) aiAsk(w http.ResponseWriter, r *http.Request, c clientAuth) {
 	// 客户端断开时 r.Context() 取消，上游的请求跟着停，不再花钱
 	ctx, cancel := context.WithTimeout(r.Context(), aiTimeout)
 	defer cancel()
-	stream, err := s.ai.Open(ctx, aiPrompt(in))
+	stream, err := ai.Open(ctx, aiPrompt(in))
 	if err != nil {
 		s.aiUpstreamFailed(w, err)
 		return
@@ -337,7 +339,8 @@ func aiTranslateMessages(in aiTranslateIn) []llm.Message {
 // aiTranslate 处理 POST /v1/ai/translate，返回 {"zh": "译文"}。
 // 译文很短，等上游说完再一次返回，不走流式。
 func (s *Server) aiTranslate(w http.ResponseWriter, r *http.Request, c clientAuth) {
-	if s.ai == nil {
+	ai := s.llm() // 取一次用到底：回答到一半时运营者换了配置，这一次照旧的走完
+	if ai == nil {
 		writeError(w, http.StatusServiceUnavailable, "ai_disabled", "AI is not configured on this server")
 		return
 	}
@@ -373,7 +376,7 @@ func (s *Server) aiTranslate(w http.ResponseWriter, r *http.Request, c clientAut
 
 	ctx, cancel := context.WithTimeout(r.Context(), aiTranslateTimeout)
 	defer cancel()
-	stream, err := s.ai.Open(ctx, aiTranslateMessages(in))
+	stream, err := ai.Open(ctx, aiTranslateMessages(in))
 	if err != nil {
 		s.aiUpstreamFailed(w, err)
 		return

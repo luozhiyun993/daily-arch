@@ -16,10 +16,11 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"dailyarch/internal/config"
-	"dailyarch/internal/llm"
 	"dailyarch/internal/ratelimit"
 	"dailyarch/internal/secret"
 	"dailyarch/internal/store"
@@ -34,13 +35,16 @@ type Server struct {
 
 	ipRL       *ratelimit.Limiter // 每个 IP 的总请求数
 	tokenRL    *ratelimit.Limiter // 每个访问令牌的请求数
+	adminRL    *ratelimit.Limiter // 每个管理员令牌在后台接口上的请求数
 	registerRL *ratelimit.Limiter // 每个 IP 的注册尝试
 	sessionRL  *ratelimit.Limiter // 每个 IP 换会话令牌的次数
 	linkFailRL *ratelimit.Limiter // 每个 IP 输错关联码 / 恢复码的次数
 	aiRL       *ratelimit.Limiter // 每个用户每分钟向 AI 提问的次数
 	trRL       *ratelimit.Limiter // 每个用户每分钟翻译的次数
 
-	ai *llm.Client // 没配密钥时为 nil
+	// 现在生效的 AI 配置和按它建的客户端。运营者在后台一改就整个换掉，所以每次用都现取（s.llm()）。
+	ai   atomic.Pointer[aiState]
+	aiMu sync.Mutex // 保存和恢复 AI 配置排队做，库里存的和内存里用的才对得上
 }
 
 // New 创建接口层。
@@ -49,24 +53,19 @@ func New(cfg config.Config, st *store.Store, log *slog.Logger) *Server {
 	if cfg.DefaultTier == "" { // 没经过 config.Load 直接拼出来的配置（测试）
 		cfg.DefaultTier = config.TierPaid
 	}
-	var ai *llm.Client
-	if cfg.AI.Enabled() {
-		thinking := cfg.AI.Thinking
-		if thinking == "omit" {
-			thinking = ""
-		}
-		ai = llm.New(cfg.AI.BaseURL, cfg.AI.APIKey, cfg.AI.Model, cfg.AI.MaxTokens, thinking, cfg.AI.ReportUsage)
-	}
-	return &Server{
-		cfg: cfg, st: st, log: log, now: time.Now, ai: ai,
+	s := &Server{
+		cfg: cfg, st: st, log: log, now: time.Now,
 		aiRL:       ratelimit.New(l.AIPerMinute, time.Minute),
 		trRL:       ratelimit.New(l.AITranslatePerMinute, time.Minute),
 		ipRL:       ratelimit.New(l.IPRatePerMinute, time.Minute),
 		tokenRL:    ratelimit.New(l.RatePerMinute, time.Minute),
+		adminRL:    ratelimit.New(adminRatePerMinute, time.Minute),
 		registerRL: ratelimit.New(l.RegisterPerHour, time.Hour),
 		sessionRL:  ratelimit.New(l.SessionsPerMinute, time.Minute),
 		linkFailRL: ratelimit.New(l.LinkFailures, 10*time.Minute),
 	}
+	s.ai.Store(newAIState(cfg.AI, true, false, time.Time{}))
+	return s
 }
 
 // Handler 返回带全部路由的 http.Handler。
@@ -116,13 +115,22 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/push/validate", s.agent(s.validate))
 	mux.Handle("DELETE /v1/push/{id}", s.agent(s.deletePush))
 
-	// 看板：页面本身谁都能打开（里面没有数据），数据接口要管理员令牌
+	// 后台：页面本身谁都能打开（里面没有数据），数据接口要管理员令牌
 	mux.HandleFunc("GET /admin", s.adminPage)
 	mux.HandleFunc("GET /admin/{file}", s.adminPage)
 	mux.Handle("GET /admin/{$}", http.RedirectHandler("/admin", http.StatusMovedPermanently))
 	mux.Handle("GET /v1/admin/overview", s.admin(s.adminOverview))
 	mux.Handle("GET /v1/admin/users", s.admin(s.adminUsers))
+	mux.Handle("POST /v1/admin/users/batch", s.admin(s.adminBatchUsers))
+	mux.Handle("GET /v1/admin/users/{id}", s.admin(s.adminUserDetail))
 	mux.Handle("PATCH /v1/admin/users/{id}", s.admin(s.adminUpdateUser))
+	mux.Handle("DELETE /v1/admin/users/{id}", s.admin(s.adminDeleteUser))
+	mux.Handle("DELETE /v1/admin/users/{id}/devices/{device}", s.admin(s.adminRevokeDevice))
+	mux.Handle("DELETE /v1/admin/users/{id}/tokens/{token}", s.admin(s.adminRevokeToken))
+	mux.Handle("GET /v1/admin/ai", s.admin(s.adminAI))
+	mux.Handle("PUT /v1/admin/ai", s.admin(s.adminSetAI))
+	mux.Handle("DELETE /v1/admin/ai", s.admin(s.adminResetAI))
+	mux.Handle("POST /v1/admin/ai/test", s.admin(s.adminTestAI))
 
 	// 两种身份都能查配额：Agent 推之前自查，App 的「Agent 接入」页展示
 	mux.HandleFunc("GET /v1/push/quota", s.quota)
@@ -204,6 +212,10 @@ func (s *Server) client(h clientHandler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "invalid_session", "session expired or device removed")
 			return
 		}
+		if errors.Is(err, store.ErrDisabled) {
+			accountDisabled(w)
+			return
+		}
 		if err != nil {
 			s.fail(w, r, err)
 			return
@@ -220,18 +232,8 @@ type agentHandler func(w http.ResponseWriter, r *http.Request, t store.APIToken)
 // agent 要求请求带有效的访问令牌，并按令牌限流。
 func (s *Server) agent(h agentHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tok := bearer(r)
-		if !strings.HasPrefix(tok, secret.APITokenPrefix) {
-			writeError(w, http.StatusUnauthorized, "invalid_token", "an access token (da_...) is required")
-			return
-		}
-		t, err := s.st.TokenAuth(r.Context(), secret.Hash(tok))
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusUnauthorized, "invalid_token", "token is invalid or revoked")
-			return
-		}
-		if err != nil {
-			s.fail(w, r, err)
+		t, ok := s.tokenAuth(w, r)
+		if !ok {
 			return
 		}
 		if ok, retry := s.tokenRL.Allow(t.ID); !ok {
@@ -240,6 +242,35 @@ func (s *Server) agent(h agentHandler) http.Handler {
 		}
 		h(w, r, t)
 	})
+}
+
+// tokenAuth 认出请求带的访问令牌。认不出来时已经回了 401。
+func (s *Server) tokenAuth(w http.ResponseWriter, r *http.Request) (store.APIToken, bool) {
+	tok := bearer(r)
+	if !strings.HasPrefix(tok, secret.APITokenPrefix) {
+		writeError(w, http.StatusUnauthorized, "invalid_token", "an access token (da_...) is required")
+		return store.APIToken{}, false
+	}
+	t, err := s.st.TokenAuth(r.Context(), secret.Hash(tok))
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusUnauthorized, "invalid_token", "token is invalid or revoked")
+		return store.APIToken{}, false
+	}
+	if errors.Is(err, store.ErrDisabled) {
+		accountDisabled(w)
+		return store.APIToken{}, false
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return store.APIToken{}, false
+	}
+	return t, true
+}
+
+// accountDisabled 回给被停用的用户。特意不用 401：App 收到 401 会认为这台设备被移除了，
+// 清掉本机的凭证和学习数据；停用是可以恢复的，恢复之后这台设备应该照常能用。
+func accountDisabled(w http.ResponseWriter) {
+	writeError(w, http.StatusForbidden, "account_disabled", "this account has been disabled by the operator of this server")
 }
 
 // ---- 请求与响应的小工具 ----
@@ -400,7 +431,12 @@ var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
 
 // pathID 取路径里的 ID。格式不对的直接当成不存在，不拿去查库。
 func pathID(w http.ResponseWriter, r *http.Request) (string, bool) {
-	id := r.PathValue("id")
+	return pathUUID(w, r, "id")
+}
+
+// pathUUID 取路径里名叫 name 的那一段，规则和 pathID 一样。
+func pathUUID(w http.ResponseWriter, r *http.Request, name string) (string, bool) {
+	id := r.PathValue(name)
 	if !uuidRe.MatchString(id) {
 		writeError(w, http.StatusNotFound, "not_found", "not found")
 		return "", false

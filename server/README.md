@@ -93,11 +93,11 @@ docker compose exec server dailyarch admin-token -name NAME   # 创建管理员�
 docker compose exec server dailyarch revoke-token TOKEN_ID    # 吊销任意令牌
 docker compose exec server dailyarch disable-user USER_ID     # 禁用用户，加 -undo 恢复
 docker compose exec server dailyarch users                    # 列出用户：ID、等级、最近活跃时间
-docker compose exec server dailyarch set-tier USER_ID paid    # 把用户设成付费（paid）或免费（free）；看板里也能改
+docker compose exec server dailyarch set-tier USER_ID paid    # 把用户设成付费（paid）或免费（free）；后台里也能改
 docker compose exec -T server dailyarch import-dict - < ecdict.csv   # 导入词典，见上面「词典」
 ```
 
-被禁用的用户，设备凭证、会话、访问令牌、恢复码全部失效。要暂停所有人的推送，把 `.env` 里的 `DA_WRITES_ENABLED` 设成 `false` 再 `docker compose up -d`。
+被禁用（停用）的用户，设备凭证、会话、访问令牌都不认，接口回 `403 account_disabled`；恢复码当成不对的码。恢复（`-undo`）之后原来的设备和令牌照常能用。要暂停所有人的推送，把 `.env` 里的 `DA_WRITES_ENABLED` 设成 `false` 再 `docker compose up -d`。
 
 ## 用户分级
 
@@ -113,26 +113,48 @@ docker compose exec -T server dailyarch import-dict - < ecdict.csv   # 导入词
 
 - 新用户是哪一级由 `DA_DEFAULT_TIER` 决定。**默认是 `paid`**，也就是不分级，和加这个功能之前一样：自己搭、自己用的服务器什么都不用改。
 - 要对外开放的服务器：`DA_OPEN_REGISTRATION=true`（不用注册口令就能新建用户）加 `DA_DEFAULT_TIER=free`。新来的人是免费账户，花不到 AI 的钱；按地址的注册限流（`DA_REGISTER_PER_HOUR`）照常生效。
-- 把某个人改成付费：让他在 App 的「我的 › 账户」里复制用户 ID 发给你，然后在看板（见下一节）里搜这个 ID，点「付费」。马上生效，他不用重新登录，Agent 的令牌也不用换。命令行也能改：`dailyarch set-tier USER_ID paid`，改回去是 `set-tier USER_ID free`。
+- 把某个人改成付费：让他在 App 的「我的 › 账户」里复制用户 ID 发给你，然后在后台（见下一节）里搜这个 ID，点「付费」。马上生效，他不用重新登录，Agent 的令牌也不用换。命令行也能改：`dailyarch set-tier USER_ID paid`，改回去是 `set-tier USER_ID free`。
 - 升级到带分级的版本时，库里已经有的用户全部记成付费（迁移 `0005_tiers.sql`），待遇不变。
 - 服务端不管收钱这件事，只记等级。
 - 免费用户调提问或翻译接口返回 `403 upgrade_required`；每日总数用完返回 `429 quota_exceeded`。
 - `GET /v1/server`（不用登录）返回这台服务器怎么收新用户（`open` / `code` / `closed`）和新账户的限制，App 的引导页靠它写说明；`GET /v1/account` 返回登录着的用户的 ID、等级和限制。
 
-## 看板
+## 后台
 
-浏览器打开 `服务器地址/admin`（本机是 <http://127.0.0.1:8080/admin>），填管理员令牌（`dailyarch admin-token -name dashboard` 建一个专门给看板用的）。
+浏览器打开 `服务器地址/admin`（本机是 <http://127.0.0.1:8080/admin>），填管理员令牌（`dailyarch admin-token -name dashboard` 建一个专门给后台用的）。上面三个分页：概览、用户、模型。
+
+**概览**
 
 - **今天**：用户数（免费、付费各多少）、今天活跃的人数、推送的条数、AI 提问和选中翻译的次数、花掉的 token，旁边是昨天的数。
 - **最近 30 天**：三张图，每天的推送、AI 调用（提问和翻译）、token（输入和输出）。鼠标移上去看那一天的数；「看表格」是同样的数字列成表。
-- **用户**：每人一行，有用户 ID、设备名、推送 / 提问 / 翻译 / token、最近活跃和注册时间。用量可以看今天、最近 7 天、最近 30 天；可以只看免费或付费、按 ID / 备注 / 设备名搜、点表头排序。
-  - **改等级**：点那一行的「免费」或「付费」，马上生效。
-  - **备注**：给用户写一行字（这个人是谁、什么时候开通的）。只有看板看得到，用户自己看不到。
-  - 看「今天」时，免费用户的推送写成「已用 / 上限」。
+
+**用户**
+
+- 每人一行，有用户 ID、设备名、推送 / 提问 / 翻译 / token、最近动静和注册时间。用量可以看今天、最近 7 天、最近 30 天；可以只看免费或付费、只看多少天没动静的或者已停用的、按 ID / 备注 / 设备名搜、点表头排序。看「今天」时，免费用户的推送写成「已用 / 上限」。
+- **改等级**：点那一行的「免费」或「付费」，马上生效。
+- **备注**：给用户写一行字（这个人是谁、什么时候开通的）。只有后台看得到，用户自己看不到。
+- **详情**：点开一个人，看他的设备、Agent 令牌、存了多少东西、最近 30 天每天的用量。在这里可以移除某台设备、吊销某个令牌、停用或恢复、删除这个用户。
+- **停用**：他的 App 连不上服务器（接口回 `403 account_disabled`，App 提示账户已停用），Agent 令牌不能再推，恢复码也用不了。服务器上的数据和 App 本机的数据都留着，点「恢复」之后照常用，不用重新登录。服务器特意不回 401：App 收到 401 会当成这台设备被移除了，清掉本机的凭证和学习数据。
+- **删除**：人和他的全部数据（设备、令牌、推过的内容、学习记录、用量）一起删掉，**不能恢复**。删之前会问一句。
+- **成批操作**：勾上几行（表头的框是全选眼前列出来的），可以一起改等级、停用、恢复、删除。勾选只对眼前列出来的人有效：换了筛选或搜索之后看不见的人会自动取消勾选。
+- **清理不活跃的用户**：状态选「7 / 30 / 90 天以上没动静」，全选，删除。这样删的时候服务器会再核对一遍：名单取回来之后又用起来的人不删。
+- 「最近动静」是 App 连上来或者他的 Agent 令牌被用过的时间，两个里取晚的。
+
+**模型**
+
+- 在页面上改 AI 的接口地址、模型名、API 密钥、思考开关、一次回答的上限，**保存即生效，不用改环境变量再重启**。也可以整个关掉 AI（配置留着）。
+- 「测试连接」拿表单里的配置（不保存）真的问上游一句话，告诉你通没通、用了多久、上游报没报 token 用量；不通时说出原因和上游的原话。
+- 保存过之后以后台的为准，环境变量里的 `DA_AI_*`（地址、模型、密钥、思考、上限、要不要报用量）不再起作用；「恢复成服务器环境变量里的配置」可以退回去。
+- **密钥只进不出**：存在数据库里（`settings` 表，明文，数据库备份里会带着它），页面上只显示「存了没有」和末四位，接口不会把完整的密钥发回浏览器，日志里也没有。
+- 换接口地址（协议、主机或端口变了）时必须把密钥重新填一遍：存着的密钥只会发给它原来的那个地址，拿到管理员令牌的人没法靠改地址把它骗走。
+- 地址是明文 HTTP 时页面会提醒：密钥和用户提问的内容会不加密地发出去（本机地址不提醒）。
 
 几件要知道的事：
 
-- 页面本身谁都能打开，里面没有数据；数据接口（`GET /v1/admin/overview`、`GET /v1/admin/users?days=N`、`PATCH /v1/admin/users/{id}`）只认管理员令牌，普通用户的 Agent 令牌和会话令牌都不行。**管理员令牌能看到全部用户、能改等级、能推广播，别给别人。** 不用了就 `revoke-token`。
+- 页面本身谁都能打开，里面没有数据；数据接口（`/v1/admin/…`）只认管理员令牌，普通用户的 Agent 令牌和会话令牌都不行。**管理员令牌能看到全部用户、能改等级、能停用和删除用户、能改 AI 的配置（包括让服务器往它指定的地址发请求）、能推广播，别给别人。** 不用了就 `revoke-token`。
+- 系统用户（管理员令牌和广播内容挂在它名下）不在用户表里，后台动不了它。
+- 后台接口的限流和推送接口分开算（每个管理员令牌每分钟 240 次），不占 `DA_RATE_PER_MIN` 的额度。不是管理员的令牌打到后台接口，照旧按 `DA_RATE_PER_MIN` 限流。
+- 「API 密钥」那一格不收日拱自己的令牌（`da_` 开头的）：浏览器的密码管理器有可能把登录时的管理员令牌自动填进去，这种东西不能当成密钥存下来发给上游。
 - 令牌存在浏览器的那一个标签页里（`sessionStorage`），关掉标签页就没了，不写 cookie。放在公网上时要走 HTTPS。
 - 页面不加载任何外部资源，内容安全策略只允许它自己的脚本和样式。
 - **token 是上游在每次回答结束时报的**（请求里带 `stream_options.include_usage`）。用户中途点了停止、或者连接断了的那一次记不到，所以这个数比账单略少，看趋势和「谁用得多」够用，对账以上游的账单为准。上游不认识这个参数时设 `DA_AI_REPORT_USAGE=false`，token 就一直是 0，次数照常记。升级到这个版本之前的 token 没有记录。
@@ -163,10 +185,10 @@ docker compose exec -T server dailyarch import-dict - < ecdict.csv   # 导入词
 | `DA_MAX_TOKENS` | `5` | 每用户的访问令牌数 |
 | `DA_MAX_PERSONAL_ITEMS` | `2000` | 每用户的个人内容条数 |
 | `DA_MAX_SYNC_RECORDS` | `200000` | 每用户的学习数据条数（记忆本条目、复习记录、进度、足迹、提问加起来）。超过后同步返回 `507 storage_full` |
-| `DA_AI_API_KEY` | 空 | 划词提问用的密钥。为空时这个功能关闭（`/v1/ai/ask` 返回 `503 ai_disabled`） |
+| `DA_AI_API_KEY` | 空 | 划词提问用的密钥。为空时这个功能关闭（`/v1/ai/ask` 返回 `503 ai_disabled`）。**这一项和下面四项 `DA_AI_BASE_URL` / `MODEL` / `REPORT_USAGE` / `THINKING`、以及 `DA_AI_MAX_TOKENS`，在后台的「模型」页保存过之后就不再起作用**，以后台的为准 |
 | `DA_AI_BASE_URL` | `https://api.deepseek.com` | AI 服务的地址。任何兼容 OpenAI `/chat/completions` 的服务都行 |
 | `DA_AI_MODEL` | `deepseek-flash` | 模型名 |
-| `DA_AI_REPORT_USAGE` | `true` | 让上游报每次回答用了多少 token，看板上的 token 靠它。上游不认识 `stream_options` 时设为 `false` |
+| `DA_AI_REPORT_USAGE` | `true` | 让上游报每次回答用了多少 token，后台的 token 数靠它。上游不认识 `stream_options` 时设为 `false` |
 | `DA_AI_THINKING` | `disabled` | `disabled` / `enabled` 会在请求里带上 `thinking` 参数；`omit` 不带（换成不认识这个参数的服务时用） |
 | `DA_AI_MAX_TOKENS` | `1500` | 一次回答的长度上限 |
 | `DA_AI_PER_DAY` | `200` | 每用户每天能问的次数 |
@@ -283,8 +305,8 @@ DA_DATABASE_URL="$DA_TEST_DATABASE_URL" DA_REGISTRATION_CODE=dev go run ./cmd/da
 
 ```
 cmd/dailyarch/        入口和管理命令
-internal/api/         HTTP 接口：路由、认证、校验、推送、读取、词典、同步、提问、看板的数据
-internal/api/admin/   看板的页面（三个静态文件，编进可执行文件里，没有构建步骤）
+internal/api/         HTTP 接口：路由、认证、校验、推送、读取、词典、同步、提问、后台的数据和操作
+internal/api/admin/   后台的页面（三个静态文件，编进可执行文件里，没有构建步骤）
 internal/llm/         调 AI 服务的流式接口（OpenAI 兼容）
 internal/store/       数据访问和迁移
 internal/dict/        查词时的词形还原
@@ -300,7 +322,10 @@ scripts/              推示例内容的脚本；给 App 界面测试用的假 A
 
 - 超过 180 天的个人日读自动清理。记忆本现在只记下来源的 id 和标题，不依赖原文，所以清理不会弄坏记忆本，只是还没写。
 - 数据库没有定时备份。
-- 付费账户只能由运营者手动开通（看板或 `set-tier`）：没有兑换码之类的自助方式，没有到期时间，服务端不管收钱。
-- 看板没有按 token 算钱（各家模型价格不一样，也会变）；不能在看板上禁用用户、吊销令牌，这两件事还是用命令行。
+- 付费账户只能由运营者手动开通（后台或 `set-tier`）：没有兑换码之类的自助方式，没有到期时间，服务端不管收钱。
+- 后台没有按 token 算钱（各家模型价格不一样，也会变）。
+- 后台只能配一个模型，全站共用：不能提问和翻译各用一个，也不能免费和付费各用一个。
+- 后台不能改注册和分级的设置（开放注册、默认等级、免费额度），不能管推送的内容，不能建和吊销管理员令牌，这些还是改环境变量、用命令行。
+- 删除用户只在后台有，没有对应的命令。删除没有回收站，要留后路就先停用，或者先备份数据库。
 - 实战项目不支持 `publish_at`（定时发布），推上来立刻可见。
 - 限流的计数在进程内存里，重启后清零；只跑一个实例时够用。

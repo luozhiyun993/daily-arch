@@ -456,7 +456,7 @@ final class AskClientTests: XCTestCase {
             }
         }
         let disabled = await failure(503, "ai_disabled")
-        XCTAssertEqual(disabled?.message.contains("DA_AI_API_KEY"), true)
+        XCTAssertEqual(disabled?.message.contains("没有开 AI"), true)
         let quota = await failure(429, "ai_quota_exceeded")
         XCTAssertEqual(quota?.message, "今天的提问次数用完了，明天再问。")
         // 旧版本的服务端没有这个接口
