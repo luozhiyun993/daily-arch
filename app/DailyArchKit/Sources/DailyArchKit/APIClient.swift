@@ -44,6 +44,8 @@ public enum APIError: Error, Equatable, Sendable {
         "ai_busy": "AI 服务正忙，过一会儿再试。",
         "ai_unavailable": "服务器暂时连不上 AI 服务。",
         "ai_interrupted": "回答中断了。",
+        "ai_empty": "AI 这次没有给出回答，再问一次试试。",
+        "ai_too_long": "回答太长，到了服务器设的上限，后面的没有了。",
         "upgrade_required": "这是付费账户的功能。在「我的 › 账户」里可以看到怎么开通。",
         "quota_exceeded": "今天的推送配额用完了，明天再推。",
     ]

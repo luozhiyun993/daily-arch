@@ -32,6 +32,8 @@ type Client struct {
 	// usage 为 true 时请求里带 stream_options.include_usage，让上游在回答结束时报这次用了多少 token。
 	usage bool
 	http  *http.Client
+	// orig 不为空时，这个客户端是 WithoutThinking 从 orig 复制出来的：上游不接受「不思考」时按 orig 再试一次。
+	orig *Client
 }
 
 // New 创建客户端。baseURL 形如 https://api.deepseek.com，后面会接 /chat/completions。
@@ -54,6 +56,36 @@ func New(baseURL, apiKey, model string, maxTokens int, thinking string, usage bo
 
 // Model 返回配置的模型名。
 func (c *Client) Model() string { return c.model }
+
+// Thinks 说的是这个客户端有没有让上游先思考再回答（thinking 为 enabled）。
+func (c *Client) Thinks() bool { return c.thinking == "enabled" }
+
+// WithoutThinking 返回一个这次不思考的客户端（和原来的共用连接，不要对它调 Close）。
+// 原来就没开思考（disabled 或不传）时返回它自己。
+func (c *Client) WithoutThinking() *Client {
+	if !c.Thinks() {
+		return c
+	}
+	cp := *c
+	cp.thinking = "disabled"
+	cp.orig = c
+	return &cp
+}
+
+// 开着思考时，上游（DeepSeek）把思考的 token 也算进 max_tokens：只给回答上限那么多，
+// 思考就会把它用完、正文一个字都没有。所以开思考时在回答上限之外另给思考这么多。
+const (
+	ThinkingAllowance = 8192
+	maxTokensCeiling  = 65536 // 加上之后不超过这个数（DeepSeek 思考模式的上限）
+)
+
+// requestMaxTokens 是实际发给上游的 max_tokens。
+func (c *Client) requestMaxTokens() int {
+	if c.maxTokens <= 0 || !c.Thinks() {
+		return c.maxTokens
+	}
+	return max(c.maxTokens, min(c.maxTokens+ThinkingAllowance, maxTokensCeiling))
+}
 
 // Close 关掉闲着的连接。正在进行的回答不受影响；换配置之后旧的客户端调一下，不用等连接自己超时。
 func (c *Client) Close() { c.http.CloseIdleConnections() }
@@ -94,21 +126,45 @@ type Usage struct {
 
 // Stream 是一次进行中的回答。用完必须 Close。
 type Stream struct {
-	body  io.ReadCloser
-	rd    *bufio.Reader
-	done  bool
-	usage Usage
+	body   io.ReadCloser
+	rd     *bufio.Reader
+	done   bool
+	usage  Usage
+	finish string
 }
 
 // Usage 返回到目前为止上游报的用量。上游在回答结束时才报，所以要等 Next 返回 io.EOF 之后再问；
 // 上游没报、或者回答中途断了，就是零。
 func (s *Stream) Usage() Usage { return s.usage }
 
+// FinishReason 是上游说的这次回答为什么结束：stop 是说完了，length 是到了 max_tokens 被截断。
+// 上游没说就是空。和 Usage 一样，要等 Next 返回 io.EOF 之后再问。
+func (s *Stream) FinishReason() string { return s.finish }
+
 // Open 发起一次流式对话。上游返回非 200 时得到 *UpstreamError。
+//
+// 两种情况下上游回 400 会退一步再试一次（多半是我们替运营者加的东西上游不认）：
+// 加了思考的额度（换成别的兼容服务时可能超过那个模型的输出上限），就按回答上限再发；
+// 是 WithoutThinking 关掉的思考（有的模型只能思考），就按原来的设置再发。
 func (c *Client) Open(ctx context.Context, messages []Message) (*Stream, error) {
-	in := chatRequest{Model: c.model, Messages: messages, Stream: true, MaxTokens: c.maxTokens, Temperature: 0.3}
-	if c.thinking != "" {
-		in.Thinking = &thinkingParam{Type: c.thinking}
+	s, err := c.send(ctx, messages, c.thinking, c.requestMaxTokens())
+	var up *UpstreamError
+	if err == nil || !errors.As(err, &up) || up.Status != http.StatusBadRequest {
+		return s, err
+	}
+	switch {
+	case c.orig != nil:
+		return c.orig.Open(ctx, messages)
+	case c.requestMaxTokens() != c.maxTokens:
+		return c.send(ctx, messages, c.thinking, c.maxTokens)
+	}
+	return s, err
+}
+
+func (c *Client) send(ctx context.Context, messages []Message, thinking string, maxTokens int) (*Stream, error) {
+	in := chatRequest{Model: c.model, Messages: messages, Stream: true, MaxTokens: maxTokens, Temperature: 0.3}
+	if thinking != "" {
+		in.Thinking = &thinkingParam{Type: thinking}
 	}
 	if c.usage {
 		in.StreamOptions = &streamOptions{IncludeUsage: true}
@@ -139,8 +195,12 @@ func (c *Client) Open(ctx context.Context, messages []Message) (*Stream, error) 
 type chatChunk struct {
 	Choices []struct {
 		Delta struct {
-			Content string `json:"content"`
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"` // DeepSeek
+			// 有的兼容服务用这个名字。不限定类型：它要是对象或数组，按字符串解会让整段（连同正文）都解不出来
+			Reasoning json.RawMessage `json:"reasoning"`
 		} `json:"delta"`
+		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	// 用量在最后一个事件里（那个事件的 choices 是空的）；别的事件里是 null
 	Usage *Usage `json:"usage"`
@@ -150,7 +210,8 @@ type chatChunk struct {
 }
 
 // Next 返回下一段文字。回答结束时返回 io.EOF。
-// 思考过程（reasoning_content）和不带文字的事件都跳过。
+// 思考过程（reasoning_content）不返回它的内容，只返回一个空字符串，让调用方知道上游还在干活
+// （思考可能要好一会儿，这期间没有正文）；不带文字的事件跳过。
 func (s *Stream) Next() (string, error) {
 	if s.done {
 		return "", io.EOF
@@ -184,11 +245,30 @@ func (s *Stream) Next() (string, error) {
 		if u := chunk.Usage; u != nil && (u.PromptTokens > 0 || u.CompletionTokens > 0) {
 			s.usage = *u
 		}
-		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
-			return chunk.Choices[0].Delta.Content, nil
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+		choice := chunk.Choices[0]
+		if choice.FinishReason != "" {
+			s.finish = choice.FinishReason
+		}
+		if choice.Delta.Content != "" {
+			return choice.Delta.Content, nil
+		}
+		if choice.Delta.ReasoningContent != "" || hasValue(choice.Delta.Reasoning) {
+			return "", nil
 		}
 	}
 }
 
 // Close 结束这次回答并释放连接。
 func (s *Stream) Close() error { return s.body.Close() }
+
+// hasValue 说的是一个不限类型的字段里有没有东西：没有、null、空字符串、空对象、空数组都算没有。
+func hasValue(raw json.RawMessage) bool {
+	switch strings.TrimSpace(string(raw)) {
+	case "", "null", `""`, "{}", "[]":
+		return false
+	}
+	return true
+}

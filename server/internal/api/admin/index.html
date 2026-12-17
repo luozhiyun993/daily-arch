@@ -124,6 +124,7 @@
           <option value="enabled">开启</option>
           <option value="omit">不传这个参数（上游不认识它时选这个）</option>
         </select>
+        <p class="hint">开启后提问会先思考再回答，慢一些、花得多。思考另外最多给 8192 个 token，不占下面的回答上限。划词翻译不思考。</p>
 
         <label for="ai-max">一次回答最多多少 token</label>
         <input id="ai-max" type="number" min="16" max="32768" step="1" required>

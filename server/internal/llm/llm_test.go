@@ -141,3 +141,141 @@ func TestStreamCutShortAndErrorEvent(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestThinkingAllowance(t *testing.T) {
+	cases := []struct {
+		max      int
+		thinking string
+		want     int
+	}{
+		{1500, "enabled", 1500 + ThinkingAllowance},
+		{1500, "disabled", 1500},
+		{1500, "", 1500},
+		{60000, "enabled", 65536},
+		{70000, "enabled", 70000}, // 本来就超过上限的不往下压
+		{0, "enabled", 0},
+	}
+	for _, c := range cases {
+		cl := New("http://x", "k", "m", c.max, c.thinking, false)
+		if got := cl.requestMaxTokens(); got != c.want {
+			t.Errorf("max %d thinking %q: %d, want %d", c.max, c.thinking, got, c.want)
+		}
+	}
+	on := New("http://x", "k", "m", 1500, "enabled", false)
+	off := on.WithoutThinking()
+	if !on.Thinks() || off.Thinks() || off.thinking != "disabled" || off.requestMaxTokens() != 1500 {
+		t.Errorf("WithoutThinking: %+v", off)
+	}
+	if plain := New("http://x", "k", "m", 1, "", false); plain.WithoutThinking() != plain {
+		t.Error("a client that does not think should come back as is")
+	}
+}
+
+func TestFinishReason(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `data: {"choices":[{"delta":{"reasoning_content":"hmm"}}]}`+"\n\n")
+		io.WriteString(w, `data: {"choices":[{"delta":{"reasoning":"hmm"}}]}`+"\n\n")
+		io.WriteString(w, `data: {"choices":[{"delta":{"content":""},"finish_reason":"length"}]}`+"\n\n")
+		io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	s, err := New(srv.URL, "k", "m", 10, "enabled", false).Open(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// 两段思考各返回一个空字符串（让调用方知道上游还在干活），然后结束
+	for i := range 2 {
+		if d, err := s.Next(); d != "" || err != nil {
+			t.Fatalf("reasoning %d: %q %v", i, d, err)
+		}
+	}
+	if _, err := s.Next(); !errors.Is(err, io.EOF) {
+		t.Fatalf("end: %v", err)
+	}
+	if s.FinishReason() != "length" {
+		t.Errorf("finish reason %q", s.FinishReason())
+	}
+}
+
+// 上游回 400：加过思考额度的按回答上限再发一次；WithoutThinking 关掉的思考按原来的设置再发一次。
+func TestRetryOnBadRequest(t *testing.T) {
+	type sent struct {
+		Max      float64
+		Thinking string
+	}
+	var got []sent
+	reject := func(s sent) bool { return false }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in map[string]any
+		json.NewDecoder(r.Body).Decode(&in) //nolint:errcheck
+		s := sent{Max: in["max_tokens"].(float64)}
+		if th, ok := in["thinking"].(map[string]any); ok {
+			s.Thinking = th["type"].(string)
+		}
+		got = append(got, s)
+		if reject(s) {
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"error":{"message":"no"}}`)
+			return
+		}
+		io.WriteString(w, `data: {"choices":[{"delta":{"content":"好"}}]}`+"\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "k", "m", 1000, "enabled", false)
+	open := func(cl *Client) error {
+		s, err := cl.Open(context.Background(), nil)
+		if err == nil {
+			_, err = collect(t, s)
+			s.Close()
+		}
+		return err
+	}
+
+	// 输出上限只有 8192 的模型：加了额度的那次被拒，按 1000 再发
+	got, reject = nil, func(s sent) bool { return s.Max > 8192 }
+	if err := open(c); err != nil || len(got) != 2 || got[0].Max != 1000+ThinkingAllowance || got[1] != (sent{1000, "enabled"}) {
+		t.Fatalf("allowance fallback: %v %+v", err, got)
+	}
+	// 只能思考的模型：不思考的那次被拒，按原来的（开思考、加额度）再发
+	got, reject = nil, func(s sent) bool { return s.Thinking == "disabled" }
+	if err := open(c.WithoutThinking()); err != nil || len(got) != 2 ||
+		got[0] != (sent{1000, "disabled"}) || got[1] != (sent{1000 + ThinkingAllowance, "enabled"}) {
+		t.Fatalf("thinking fallback: %v %+v", err, got)
+	}
+	// 不是我们加的东西引起的：不再试
+	got, reject = nil, func(sent) bool { return true }
+	var up *UpstreamError
+	if err := open(New(srv.URL, "k", "m", 1000, "disabled", false)); !errors.As(err, &up) || up.Status != 400 || len(got) != 1 {
+		t.Fatalf("plain 400: %v %+v", err, got)
+	}
+	// 两次都被拒：报第二次的错，不无限地试
+	got = nil
+	if err := open(c); !errors.As(err, &up) || len(got) != 2 {
+		t.Fatalf("rejected twice: %v %+v", err, got)
+	}
+}
+
+// reasoning 是对象时，整段不能因此解不出来（正文会跟着丢）。
+func TestReasoningObject(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `data: {"choices":[{"delta":{"reasoning":{"text":"hmm"}}}]}`+"\n\n")
+		io.WriteString(w, `data: {"choices":[{"delta":{"content":"答","reasoning":{"text":"..."}}}]}`+"\n\n")
+		io.WriteString(w, `data: {"choices":[{"delta":{"content":"案","reasoning":null}}]}`+"\n\n")
+		io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	s, err := New(srv.URL, "k", "m", 10, "enabled", false).Open(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if text, err := collect(t, s); text != "答案" || err != nil {
+		t.Fatalf("got %q, %v", text, err)
+	}
+	for raw, want := range map[string]bool{``: false, `null`: false, `""`: false, `{}`: false, `[]`: false, `"x"`: true, `{"a":1}`: true} {
+		if hasValue(json.RawMessage(raw)) != want {
+			t.Errorf("hasValue(%s) != %v", raw, want)
+		}
+	}
+}

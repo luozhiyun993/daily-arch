@@ -26,9 +26,12 @@ const (
 	aiMaxMessages = 40    // 一串里最多带多少条
 	aiMaxBody     = 256 << 10
 	aiTimeout     = 3 * time.Minute // 一次回答的总时长
+	// 开着思考时的总时长：思考另有最多 8192 个 token，慢一些的模型光思考就可能要几分钟
+	aiThinkingTimeout = 6 * time.Minute
 	// 翻译走普通的 JSON 响应：要在 App 的请求超时（15 秒）之内答完，超时了 App 才能拿到一个明确的错误
 	aiTranslateTimeout = 12 * time.Second
-	aiWriteWindow      = time.Minute // 每写一段，把写超时往后推这么久
+	aiWriteWindow      = time.Minute      // 每写一段，把写超时往后推这么久
+	aiKeepAlive        = 10 * time.Second // 上游在思考、没有正文时，隔这么久给 App 发一个空的保活
 )
 
 var aiLevels = map[string]bool{"A1": true, "A2": true, "B1": true, "B2": true, "C1": true, "C2": true}
@@ -204,7 +207,11 @@ func (s *Server) aiAsk(w http.ResponseWriter, r *http.Request, c clientAuth) {
 	}
 
 	// 客户端断开时 r.Context() 取消，上游的请求跟着停，不再花钱
-	ctx, cancel := context.WithTimeout(r.Context(), aiTimeout)
+	timeout := aiTimeout
+	if ai.Thinks() {
+		timeout = aiThinkingTimeout
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	stream, err := ai.Open(ctx, aiPrompt(in))
 	if err != nil {
@@ -232,10 +239,22 @@ func (s *Server) aiAsk(w http.ResponseWriter, r *http.Request, c clientAuth) {
 	if !send(map[string]string{"delta": ""}) { // 先把响应头发出去，客户端知道已经开始了
 		return
 	}
+	lastSent, wrote := time.Now(), false
 	for {
 		delta, err := stream.Next()
 		if errors.Is(err, io.EOF) {
-			send(map[string]bool{"done": true})
+			switch finish := stream.FinishReason(); {
+			case !wrote:
+				// 多半是开着思考：上限全花在思考上了，正文一个字都没有
+				s.log.Warn("ai stream: no answer text", "finish_reason", finish, "completion_tokens", stream.Usage().CompletionTokens)
+				send(map[string]errorBody{"error": {Code: "ai_empty", Message: "the AI returned no answer"}})
+			case finish == "length":
+				// 已经传回去的照样有效，只是没说完：按中断处理，App 会把它存成不完整的回答
+				s.log.Warn("ai stream: answer hit max_tokens", "completion_tokens", stream.Usage().CompletionTokens)
+				send(map[string]errorBody{"error": {Code: "ai_too_long", Message: "the answer reached the server's length limit"}})
+			default:
+				send(map[string]bool{"done": true})
+			}
 			return
 		}
 		if err != nil {
@@ -245,9 +264,18 @@ func (s *Server) aiAsk(w http.ResponseWriter, r *http.Request, c clientAuth) {
 			send(map[string]errorBody{"error": {Code: "ai_interrupted", Message: "the answer was cut short"}})
 			return
 		}
+		if delta == "" {
+			// 上游在思考，还没有正文。隔一会儿发一个空的保活，别让写超时和中间的代理把连接断掉
+			if time.Since(lastSent) < aiKeepAlive {
+				continue
+			}
+		} else {
+			wrote = true
+		}
 		if !send(map[string]string{"delta": delta}) {
 			return
 		}
+		lastSent = time.Now()
 	}
 }
 
@@ -376,7 +404,8 @@ func (s *Server) aiTranslate(w http.ResponseWriter, r *http.Request, c clientAut
 
 	ctx, cancel := context.WithTimeout(r.Context(), aiTranslateTimeout)
 	defer cancel()
-	stream, err := ai.Open(ctx, aiTranslateMessages(in))
+	// 翻译不思考：译文很短，又要在 App 的 15 秒之内回来，思考只会让它慢、还可能把上限花光
+	stream, err := ai.WithoutThinking().Open(ctx, aiTranslateMessages(in))
 	if err != nil {
 		s.aiUpstreamFailed(w, err)
 		return

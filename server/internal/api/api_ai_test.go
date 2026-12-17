@@ -25,6 +25,8 @@ type fakeAI struct {
 	deltas []string // 流式回答的各段
 	cut    bool     // 不发结束标记就断开
 	usage  [2]int   // 回答结束时报的输入、输出 token；都是 0 就不报
+	reason int      // 正文之前先发这么多段思考（reasoning_content）
+	finish string   // 非空时，正文之后单独发一个带这个 finish_reason 的事件
 }
 
 func newFakeAI(t *testing.T) *fakeAI {
@@ -45,10 +47,17 @@ func newFakeAI(t *testing.T) *fakeAI {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		for range f.reason {
+			io.WriteString(w, `data: {"choices":[{"delta":{"reasoning_content":"让我想想"}}]}`+"\n\n")
+		}
 		for _, d := range f.deltas {
 			chunk, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": d}}}})
 			io.WriteString(w, "data: "+string(chunk)+"\n\n")
 			w.(http.Flusher).Flush()
+		}
+		if f.finish != "" {
+			chunk, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": ""}, "finish_reason": f.finish}}})
+			io.WriteString(w, "data: "+string(chunk)+"\n\n")
 		}
 		if !f.cut {
 			if f.usage != [2]int{} {
@@ -393,4 +402,67 @@ func TestAITranslateErrors(t *testing.T) {
 	ai.deltas = []string{"  "}
 	e.wantErr(502, "ai_unavailable", "POST", "/v1/ai/translate", a.session, map[string]any{"text": "hi"})
 	e.wantErr(429, "rate_limited", "POST", "/v1/ai/translate", a.session, map[string]any{"text": "hi"})
+}
+
+// 开着思考：上游先思考再说，思考不算回答；思考另给额度，不占回答上限。
+// 思考把上限用完、一个字的正文都没有时报 ai_empty；正文到了上限被截断时报 ai_too_long。
+func TestAIAskThinking(t *testing.T) {
+	ai := newFakeAI(t)
+	e := newEnv(t, func(c *config.Config) {
+		ai.use(c)
+		c.AI.Thinking = "enabled"
+	})
+	a := e.register("phone")
+
+	ai.reason = 5
+	status, text, done, streamErr, _ := e.ask(a.session, question("why?"))
+	if status != 200 || text != "这是一个定语从句。" || !done || streamErr != "" {
+		t.Fatalf("ask: %d %q done=%v err=%q", status, text, done, streamErr)
+	}
+	ai.mu.Lock()
+	last := ai.last
+	ai.mu.Unlock()
+	if last["thinking"].(map[string]any)["type"] != "enabled" || last["max_tokens"].(float64) != 900+8192 {
+		t.Fatalf("upstream request: thinking %v max_tokens %v", last["thinking"], last["max_tokens"])
+	}
+
+	// 上限全花在思考上了
+	ai.mu.Lock()
+	ai.deltas, ai.finish = nil, "length"
+	ai.mu.Unlock()
+	status, text, done, streamErr, _ = e.ask(a.session, question("why?"))
+	if status != 200 || text != "" || done || streamErr != "ai_empty" {
+		t.Fatalf("no answer text: %d %q done=%v err=%q", status, text, done, streamErr)
+	}
+
+	// 说到一半到了上限：传回去的留着，按没说完处理
+	ai.mu.Lock()
+	ai.deltas, ai.reason = []string{"这是"}, 0
+	ai.mu.Unlock()
+	status, text, done, streamErr, _ = e.ask(a.session, question("why?"))
+	if status != 200 || text != "这是" || done || streamErr != "ai_too_long" {
+		t.Fatalf("hit the limit: %d %q done=%v err=%q", status, text, done, streamErr)
+	}
+
+	// 正常说完的 finish_reason 不影响
+	ai.mu.Lock()
+	ai.deltas, ai.finish = []string{"说完了"}, "stop"
+	ai.mu.Unlock()
+	if _, text, done, streamErr, _ = e.ask(a.session, question("why?")); text != "说完了" || !done || streamErr != "" {
+		t.Fatalf("finish stop: %q done=%v err=%q", text, done, streamErr)
+	}
+
+	// 翻译不思考，也不加思考的额度
+	ai.mu.Lock()
+	ai.finish = ""
+	ai.mu.Unlock()
+	if out := e.want(200, "POST", "/v1/ai/translate", a.session, map[string]any{"text": "set sail"}); out["zh"] != "说完了" {
+		t.Fatalf("translate: %v", out)
+	}
+	ai.mu.Lock()
+	last = ai.last
+	ai.mu.Unlock()
+	if last["thinking"].(map[string]any)["type"] != "disabled" || last["max_tokens"].(float64) != 900 {
+		t.Fatalf("translate request: thinking %v max_tokens %v", last["thinking"], last["max_tokens"])
+	}
 }

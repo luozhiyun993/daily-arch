@@ -189,8 +189,8 @@ docker compose exec -T server dailyarch import-dict - < ecdict.csv   # 导入词
 | `DA_AI_BASE_URL` | `https://api.deepseek.com` | AI 服务的地址。任何兼容 OpenAI `/chat/completions` 的服务都行 |
 | `DA_AI_MODEL` | `deepseek-flash` | 模型名 |
 | `DA_AI_REPORT_USAGE` | `true` | 让上游报每次回答用了多少 token，后台的 token 数靠它。上游不认识 `stream_options` 时设为 `false` |
-| `DA_AI_THINKING` | `disabled` | `disabled` / `enabled` 会在请求里带上 `thinking` 参数；`omit` 不带（换成不认识这个参数的服务时用） |
-| `DA_AI_MAX_TOKENS` | `1500` | 一次回答的长度上限 |
+| `DA_AI_THINKING` | `disabled` | `disabled` / `enabled` 会在请求里带上 `thinking` 参数；`omit` 不带（换成不认识这个参数的服务时用）。`enabled` 时只有提问思考，划词翻译照样按 `disabled` 发（上游不接受、回 400 时按 `enabled` 再发一次） |
+| `DA_AI_MAX_TOKENS` | `1500` | 一次回答的长度上限。DeepSeek 把思考也算在 `max_tokens` 里，所以开着思考时实际发的是这个数再加 8192（不超过 65536）；上游因此回 400（别的兼容服务的模型输出上限更小）时，按这个数再发一次。开着思考时一次回答的总时长是 6 分钟，不开是 3 分钟 |
 | `DA_AI_PER_DAY` | `200` | 每用户每天能问的次数 |
 | `DA_AI_PER_MIN` | `20` | 每用户每分钟能问的次数 |
 | `DA_AI_TRANSLATE_PER_DAY` | `1000` | 每用户每天能翻译的次数（选中文字时的翻译，和提问分开算） |
@@ -274,7 +274,7 @@ cp -p /usr/local/bin/dailyarch /usr/local/bin/dailyarch.prev
 
 - `GET /v1/ai`：这个功能开没开、今天问了几次、还能问几次。`translate` 字段里是翻译的次数和上限。
 - `POST /v1/ai/translate`：App 里选中一句话或一段短语、内容又没有自带中文时用。请求体是 `{text, context, title}`，`text` 是选中的内容，`context` 是它所在的句子或段落（只用来帮 AI 理解）。返回 `{"zh": "译文"}`，不是流式的。它有自己的每日次数（`ai_usage.translations`），不占提问的额度；错误码和提问相同，另有 `ai_interrupted`（上游说到一半断了，502）。提示词在 `aiTranslatePrompt`。
-- `POST /v1/ai/ask`：请求体是 `{quote, context, title, level, messages}`。`quote` 是划出的内容，`context` 是所在的段落，`messages` 是这条提问到目前为止的问答（`user` 和 `assistant` 交替，以 `user` 开头和结尾，最多 40 条）。成功时响应是 `text/event-stream`：若干条 `data: {"delta":"…"}`，最后一条 `data: {"done":true}`；回答到一半上游出错则是 `data: {"error":{…}}`。App 断开连接时，对上游的请求也跟着取消。
+- `POST /v1/ai/ask`：请求体是 `{quote, context, title, level, messages}`。`quote` 是划出的内容，`context` 是所在的段落，`messages` 是这条提问到目前为止的问答（`user` 和 `assistant` 交替，以 `user` 开头和结尾，最多 40 条）。成功时响应是 `text/event-stream`：若干条 `data: {"delta":"…"}`，最后一条 `data: {"done":true}`；回答到一半上游出错则是 `data: {"error":{…}}`：`ai_interrupted` 是上游断了，`ai_empty` 是上游说完了却没有正文（多半是思考把上限用完了），`ai_too_long` 是回答到了 `max_tokens` 被截断（已经传回去的照样有效）。上游在思考、还没有正文时，每 10 秒左右发一条 `data: {"delta":""}` 保活。App 断开连接时，对上游的请求也跟着取消。
 - 错误码：`ai_disabled`（没配密钥，503）、`ai_quota_exceeded`（今天的次数用完，429）、`rate_limited`（问得太快，429）、`ai_bad_key`（密钥不对，502）、`ai_no_balance`（账户余额不足，502）、`ai_busy`（上游限流，503）、`ai_unavailable`（上游其他错误，502）。
 - 次数按服务端时区的自然日算，记在 `ai_usage` 表里。上游拒绝的那次也算一次。
 - 服务端不保存问答内容。问答由 App 当作学习数据同步（上一节）。

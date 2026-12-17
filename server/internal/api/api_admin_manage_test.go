@@ -313,7 +313,8 @@ func TestAdminAISettings(t *testing.T) {
 		res["prompt_tokens"] != float64(12) || res["completion_tokens"] != float64(3) || res["model"] != "deepseek-pro" {
 		t.Fatalf("test: %v", res)
 	}
-	if ai.last["model"] != "deepseek-pro" || ai.last["max_tokens"] != float64(2000) ||
+	// 开着思考：思考另给 8192，不占回答上限
+	if ai.last["model"] != "deepseek-pro" || ai.last["max_tokens"] != float64(2000+8192) ||
 		ai.last["thinking"].(map[string]any)["type"] != "enabled" {
 		t.Errorf("the test request: %v", ai.last)
 	}
